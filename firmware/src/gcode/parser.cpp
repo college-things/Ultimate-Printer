@@ -95,9 +95,13 @@ ParsedGCodeCommand GCodeParser::parse(const char* raw_line) {
                     cmd.g28_args.home_y = has_axis_param(line_for_param_extraction, 'Y');
                     cmd.g28_args.home_z = has_axis_param(line_for_param_extraction, 'Z');
                     // If no axes specified, home all
-                    if (!cmd.g28_args.home_x && !cmd.g28_args.home_y && !cmd.g28_args.home_z) {
-                        cmd.g28_args.home_all = true;
-                    }
+                    cmd.g28_args.home_all = !cmd.g28_args.home_x && !cmd.g28_args.home_y && !cmd.g28_args.home_z;
+                    break;
+                }
+                case 38: { // G38.2 Move until the probe input changes
+                    cmd.type = GCODE_G38;
+                    cmd.move.has_z = extract_float_param(line_for_param_extraction, 'Z', cmd.move.z_val);
+                    cmd.move.has_f = extract_float_param(line_for_param_extraction, 'F', cmd.move.f_val);
                     break;
                 }
                 case 90: { // G90 Absolute Positioning
@@ -155,6 +159,21 @@ ParsedGCodeCommand GCodeParser::parse(const char* raw_line) {
                 }
                 case 119: { // M119 Get Endstop Status
                     cmd.type = GCODE_M119;
+                    break;
+                }
+                case 204: { // M204 S<mm/s^2>
+                    cmd.type = GCODE_M204;
+                    cmd.m220_args.has_s = extract_float_param(line_for_param_extraction, 'S', cmd.m220_args.s_val);
+                    break;
+                }
+                case 400: { // M400 Wait for moves to finish
+                    cmd.type = GCODE_M400;
+                    break;
+                }
+                case 810: { // M810 Z<height> S<seconds of silence>; S0 turns it off
+                    cmd.type = GCODE_M810;
+                    cmd.move.has_z = extract_float_param(line_for_param_extraction, 'Z', cmd.move.z_val);
+                    cmd.move.has_s = extract_float_param(line_for_param_extraction, 'S', cmd.move.s_val);
                     break;
                 }
                 case 220: { // M220 Set Speed Factor

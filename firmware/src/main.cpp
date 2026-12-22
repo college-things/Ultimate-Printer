@@ -12,7 +12,8 @@
 #include "ui/lcd_menu.h"
 #include "ui/screens.h"
 #include "io/sd_card.h"
-#include "io/potentiometer.h"
+#include "motion/planner.h"
+#include "globals.h"
 #include "io/buzzer.h"
 #include <avr/wdt.h>
 
@@ -38,6 +39,105 @@ static bool jogEndstopCheck() {
 long stepper_disable_timeout_ms = 0; // Default: 0 (no timeout)
 unsigned long last_stepper_activity_time = 0;
 
+// Moves are stepped by the planner's timer. Homing, G91 jogs and the display's pen test still run on AccelStepper, with
+// the planner idle; the position is handed over each way.
+static bool has_waiting = false;            // a command taken from the buffer that cannot run yet
+static ParsedGCodeCommand waiting;
+static unsigned long first_queued_time = 0;
+static float guard_height = 0;              // M810: lift to here
+static unsigned long guard_ms = 0;          // after this much silence; 0 is off
+
+static void takePlannerPosition() {
+    long steps[3];
+    planner.get_position(steps);
+    stepperControl.setCurrentPosition(steps[0], steps[1], steps[2]);
+}
+
+static void givePlannerPosition() {
+    long steps[3] = {stepperControl.getCurrentXSteps(), stepperControl.getCurrentYSteps(), stepperControl.getCurrentZSteps()};
+    planner.set_position(steps);
+}
+
+static void positionFromSteps() {
+    long steps[3];
+    planner.get_position(steps);
+    current_position_mm = kinematics.stepsToMm(steps);
+}
+
+// M410: brakes, forgets what was waiting, keeps the position. Every forgotten command still gets its `ok`.
+static void finishStop() {
+    planner.stop();
+    if (!planner.stopped()) return;
+    stop_requested = false;
+    positionFromSteps();
+    takePlannerPosition();
+    if (has_waiting) serialHandler.sendOK();
+    has_waiting = false;
+    ParsedGCodeCommand dropped;
+    while (gcodeBuffer.pop(dropped)) serialHandler.sendOK();
+    if (sd_exec_state == SD_EXEC_RUNNING || sd_exec_state == SD_EXEC_PAUSED) {
+        sd_exec_state = SD_EXEC_DONE;
+        sdCard.closeFile();
+    }
+    serialHandler.sendInfo(F("Stopped. Position kept."));
+    serialHandler.sendOK();
+}
+
+// A pencil left standing on the paper because the computer went away is lifted.
+static void guardSilence() {
+    if (!guard_ms || millis() - last_serial_time < guard_ms || !planner.idle() || has_waiting || !gcodeBuffer.isEmpty()) return;
+    if (!homing.isHomedZ() || stepperControl.is_steppers_disabled() || current_position_mm.z >= guard_height - 0.01f) return;
+    float up[3] = {current_position_mm.x, current_position_mm.y, guard_height};
+    if (planner.line_to(up, MAX_VELOCITY_Z)) {
+        planner.release();
+        current_position_mm.z = guard_height;
+        serialHandler.sendInfo(F("No word from the computer: pen lifted."));
+    }
+}
+
+// G38.2 Z<lowest> F<mm/min>: down until the probe's switch changes, then stops. Reports the height it changed at.
+static void probeDown(const ParsedGCodeCommand& cmd) {
+    if (!homing.isHomedZ() || !cmd.move.has_z) { serialHandler.sendError(ERR_NOT_HOMED, F("G38.2 needs Z homed and a Z")); return; }
+    if (cmd.move.z_val < 0 || cmd.move.z_val > current_position_mm.z) { serialHandler.sendError(ERR_OUT_OF_RANGE, F("G38.2 only goes down")); return; }
+    stepperControl.enableSteppers();
+    bool before = digitalRead(PROBE_PIN);
+    float goal[3] = {current_position_mm.x, current_position_mm.y, cmd.move.z_val};
+    planner.line_to(goal, cmd.move.has_f ? cmd.move.f_val / 60 : 1.0f);
+    planner.release();
+    bool touched = false;
+    float height = 0;
+    uint8_t changed = 0;
+    while (!planner.idle()) {
+        wdt_reset();
+        serialHandler.handleSerialInput();
+        if (stop_requested) break;                      // finishStop() takes it from here
+        changed = (bool)digitalRead(PROBE_PIN) != before ? changed + 1 : 0;
+        if (changed == 1 && !touched) { long at[3]; planner.get_position(at); height = kinematics.stepsToMmZ(at[2]); }
+        if (changed >= 5 && !touched) { touched = true; planner.stop(); }
+        delayMicroseconds(200);
+    }
+    if (stop_requested) return;
+    if (touched) planner.stopped();
+    positionFromSteps();
+    if (!touched) { serialHandler.sendError(ERR_ENDSTOP_HIT, F("G38.2 reached Z without touching")); return; }
+    Serial.print(F("PRB:"));
+    Serial.println(height, 3);
+}
+
+// Moves only need room in the queue; questions can be answered at any time; the rest waits for the machine to stand still.
+static bool canRun(const ParsedGCodeCommand& cmd) {
+    if (stop_requested) return false;
+    switch (cmd.type) {
+        case GCODE_G0: case GCODE_G1:
+            return absolute_mode ? !planner.full() : planner.idle();
+        case GCODE_M114: case GCODE_M115: case GCODE_M119: case GCODE_M204: case GCODE_M220: case GCODE_M810:
+            return true;
+        default:
+            planner.release();
+            return planner.idle();
+    }
+}
+
 void setup() {
     // Disable watchdog timer first in case a previous reset was due to WDT
     wdt_disable(); 
@@ -46,13 +146,19 @@ void setup() {
     // Initialize serial communication
     serialHandler.init();
     serialHandler.sendFirmwareInfo();
-    serialHandler.sendInfo("SimplePlotter Firmware starting...");
+    serialHandler.sendInfo(F("SimplePlotter Firmware starting..."));
 
     // Initialize endstops
     endstops.init();
 
     // Initialize stepper control
     stepperControl.init();
+
+    PlannerLimits limits = {{X_STEPS_PER_MM, Y_STEPS_PER_MM, Z_STEPS_PER_MM}, {MAX_VELOCITY_XY, MAX_VELOCITY_XY, MAX_VELOCITY_Z},
+                            {MAX_ACCEL_X, MAX_ACCEL_Y, MAX_ACCEL_Z}, JUNCTION_DEVIATION_MM};
+    planner.init(limits);
+    planner_start_timer();
+    pinMode(PROBE_PIN, INPUT_PULLUP);
 
     // Set initial position of steppers (corresponds to 0,0,0)
     stepperControl.setCurrentPosition(0, 0, 0);
@@ -62,9 +168,6 @@ void setup() {
 
     // Setup SD detect pin
     pinMode(SD_DETECT_PIN, INPUT_PULLUP);
-
-    // Initialize potentiometer
-    potentiometer.init();
 
     // Initialize LCD menu system
     lcdMenu.init();
@@ -87,12 +190,12 @@ void loop() {
     // Handle incoming serial data and populate G-code buffer
     serialHandler.handleSerialInput();
 
-    // Update potentiometer - only override speed_factor when pot is physically turned.
-    // This allows M220 (serial) and LCD speed changes to persist until the knob moves.
-    potentiometer.update();
-    if (potentiometer.hasChanged()) {
-        speed_factor = (float)potentiometer.getSpeedPercent();
+    if (stop_requested) finishStop();
+    if (!planner.idle()) {
+        last_stepper_activity_time = millis();
+        if (millis() - first_queued_time > 40) planner.release();
     }
+    guardSilence();
 
     // Update LCD menu system (handles encoder input and display refresh)
     lcdMenu.update();
@@ -101,7 +204,7 @@ void loop() {
     if (stepper_disable_timeout_ms > 0 && millis() - last_stepper_activity_time > (unsigned long)stepper_disable_timeout_ms) {
         if (!stepperControl.is_steppers_disabled()) {
             stepperControl.disableSteppers();
-            serialHandler.sendInfo("Steppers auto-disabled due to idle timeout.");
+            serialHandler.sendInfo(F("Steppers auto-disabled due to idle timeout."));
         }
     }
 
@@ -129,10 +232,12 @@ void loop() {
         }
     }
 
-    // If there are commands in the buffer, process the next one
-    if (!gcodeBuffer.isEmpty()) {
-        ParsedGCodeCommand cmd;
-        if (gcodeBuffer.pop(cmd)) {
+    // Take the next command as soon as it can run
+    if (!has_waiting && !gcodeBuffer.isEmpty()) has_waiting = gcodeBuffer.pop(waiting);
+    if (has_waiting) {
+        ParsedGCodeCommand cmd = waiting;
+        if (canRun(cmd)) {
+            has_waiting = false;
             // Process the command
             switch (cmd.type) {
                 case GCODE_G0: // Rapid Move
@@ -144,7 +249,7 @@ void loop() {
                     if (cmd.move.has_x) target_mm.x = cmd.move.x_val;
                     if (cmd.move.has_y) target_mm.y = cmd.move.y_val;
                     if (cmd.move.has_z) target_mm.z = cmd.move.z_val;
-                    if (cmd.move.has_f) feedrate_mm_min = cmd.move.f_val;
+                    if (cmd.move.has_f) feedrate_mm_min = current_feedrate_mm_min = cmd.move.f_val;    // F stays until the next one
 
                     // Apply relative positioning if G91 is active
                     if (!absolute_mode) {
@@ -155,12 +260,7 @@ void loop() {
                     
                     // Apply speed factor (M220)
                     if (speed_factor != 100.0f) {
-                        float base_feedrate = feedrate_mm_min;
                         feedrate_mm_min = feedrate_mm_min * (speed_factor / 100.0);
-                        char spd_msg[64];
-                        snprintf(spd_msg, sizeof(spd_msg), "Feed=%d (base=%d * %d%%)",
-                                 (int)feedrate_mm_min, (int)base_feedrate, (int)speed_factor);
-                        serialHandler.sendInfo(spd_msg);
                     }
 
                     // Convert feedrate to mm/s
@@ -173,7 +273,7 @@ void loop() {
                     float jump_distance_sq = (dx*dx) + (dy*dy) + (dz*dz);
 
                     if (jump_distance_sq > (MAX_ALLOWED_JUMP_MM * MAX_ALLOWED_JUMP_MM)) {
-                        serialHandler.sendError(ERR_OUT_OF_RANGE, "Impossible position jump detected");
+                        serialHandler.sendError(ERR_OUT_OF_RANGE, F("Impossible position jump detected"));
                         serialHandler.sendOK();
                         break;
                     }
@@ -185,16 +285,32 @@ void loop() {
                         if ((cmd.move.has_x && !homing.isHomedX()) ||
                             (cmd.move.has_y && !homing.isHomedY()) ||
                             (cmd.move.has_z && !homing.isHomedZ())) {
-                            serialHandler.sendError(ERR_NOT_HOMED, "Required axis not homed");
+                            serialHandler.sendError(ERR_NOT_HOMED, F("Required axis not homed"));
                             serialHandler.sendOK();
                             break;
                         }
                         if (!kinematics.isValidPosition(target_mm)) {
-                            serialHandler.sendError(ERR_OUT_OF_RANGE, "Target position out of bounds");
+                            serialHandler.sendError(ERR_OUT_OF_RANGE, F("Target position out of bounds"));
                             serialHandler.sendOK();
                             break;
                         }
                     }
+
+                    if (absolute_mode) {
+                        stepperControl.enableSteppers();
+                        if (planner.idle()) first_queued_time = millis();
+                        float goal[3] = {target_mm.x, target_mm.y, target_mm.z};
+                        planner.line_to(goal, feedrate_mm_s);
+                        if (cmd.move.has_x || cmd.move.has_y) {
+                            plotPreviewScreen.addSegment(current_position_mm.x, current_position_mm.y, target_mm.x, target_mm.y);
+                        }
+                        current_position_mm = target_mm;
+                        lines_plotted++;
+                        last_stepper_activity_time = millis();
+                        serialHandler.sendOK();
+                        break;
+                    }
+                    takePlannerPosition();
 
                     // Convert target mm to steps
                     long target_steps[3];
@@ -293,12 +409,14 @@ void loop() {
                         // Normal completion
                         current_position_mm = target_mm;
                     }
+                    givePlannerPosition();
                     lines_plotted++;
                     last_stepper_activity_time = millis();
                     serialHandler.sendOK();
                     break;
                 }
                 case GCODE_G28: { // Home
+                    takePlannerPosition();
                     stepperControl.enableSteppers(); // Ensure steppers are enabled for homing
                     bool homing_success = false;
                     if (cmd.g28_args.home_all) {
@@ -311,14 +429,16 @@ void loop() {
                         if (cmd.g28_args.home_z) z_success = homing.homeAxis('Z');
                         homing_success = x_success && y_success && z_success;
                     }
+                    stepperControl.enableSteppers();    // homing lets go of the motors; hold what it found
+                    givePlannerPosition();
                     // homeAxis records the position of each axis it homes. The other axes keep theirs: resetting every
                     // axis homed earlier, as this used to, lost the position of any axis that had moved since.
 
                     if (homing_success) {
-                        serialHandler.sendInfo("Homing complete.");
+                        serialHandler.sendInfo(F("Homing complete."));
                         Buzzer::playHomingDone();
                     } else {
-                        serialHandler.sendError(ERR_HOMING_FAILED, "Partial homing - check serial log for details.");
+                        serialHandler.sendError(ERR_HOMING_FAILED, F("Partial homing - check serial log for details."));
                         Buzzer::playError();
                     }
                     // Steppers stay enabled - idle timeout handles disabling
@@ -331,12 +451,12 @@ void loop() {
                         if (cmd.m84_args.s_val == 0) { // M84 S0 means disable indefinitely
                             stepper_disable_timeout_ms = 0; // Never timeout
                             stepperControl.disableSteppers();
-                            serialHandler.sendInfo("Steppers permanently disabled (timeout 0).");
+                            serialHandler.sendInfo(F("Steppers permanently disabled (timeout 0)."));
                         } else { // M84 S<seconds>
                             stepper_disable_timeout_ms = (long)cmd.m84_args.s_val * 1000UL;
                             stepperControl.disableSteppers(); // Disable now, then re-enable on next activity
                             last_stepper_activity_time = millis(); // Reset timer
-                            serialHandler.sendInfo(("Stepper timeout set to " + String(cmd.m84_args.s_val) + "s. Steppers disabled.").c_str());
+                            serialHandler.sendInfo((String(F("Stepper timeout set to ")) + String(cmd.m84_args.s_val) + "s. Steppers disabled.").c_str());
                         }
                     } else { // M84 without S means disable immediately and use default timeout from config.h
                         stepperControl.disableSteppers();
@@ -346,19 +466,19 @@ void loop() {
                             stepper_disable_timeout_ms = 0; // Never disable
                         }
                         last_stepper_activity_time = millis(); // Reset timer
-                        serialHandler.sendInfo("Steppers disabled. Default timeout applied.");
+                        serialHandler.sendInfo(F("Steppers disabled. Default timeout applied."));
                     }
                     serialHandler.sendOK();
                     break;
                 }
                 case GCODE_G90: // Absolute Positioning
                     absolute_mode = true;
-                    serialHandler.sendInfo("Absolute positioning mode (G90)");
+                    serialHandler.sendInfo(F("Absolute positioning mode (G90)"));
                     serialHandler.sendOK();
                     break;
                 case GCODE_G91: // Relative Positioning
                     absolute_mode = false;
-                    serialHandler.sendInfo("Relative positioning mode (G91)");
+                    serialHandler.sendInfo(F("Relative positioning mode (G91)"));
                     serialHandler.sendOK();
                     break;
                 case GCODE_G92: { // Set Position
@@ -372,7 +492,8 @@ void loop() {
                     long new_y_steps = kinematics.mmToStepsY(current_position_mm.y);
                     long new_z_steps = kinematics.mmToStepsZ(current_position_mm.z);
                     stepperControl.setCurrentPosition(new_x_steps, new_y_steps, new_z_steps);
-                    serialHandler.sendInfo("Current position set.");
+                    givePlannerPosition();
+                    serialHandler.sendInfo(F("Current position set."));
                     last_stepper_activity_time = millis(); // Update activity
                     serialHandler.sendOK();
                     break;
@@ -380,13 +501,13 @@ void loop() {
                 case GCODE_M220: { // Set Speed Factor
                     if (cmd.m220_args.has_s) {
                         speed_factor = constrain(cmd.m220_args.s_val, 1, 999); // Constrain between 1% and 999%
-                        serialHandler.sendInfo(("Speed factor set to " + String(speed_factor) + "%").c_str());
+                        serialHandler.sendInfo((String(F("Speed factor set to ")) + String(speed_factor) + "%").c_str());
                     }
                     serialHandler.sendOK();
                     break;
                 }
                 case GCODE_M0:   // Unconditional Stop
-                    serialHandler.sendInfo("M0: Stop.");
+                    serialHandler.sendInfo(F("M0: Stop."));
                     while(!gcodeBuffer.isEmpty()) {
                         ParsedGCodeCommand dummy_cmd;
                         gcodeBuffer.pop(dummy_cmd);
@@ -401,23 +522,28 @@ void loop() {
                 case GCODE_M24:  // Resume execution
                     if (sd_exec_state == SD_EXEC_PAUSED) {
                         sd_exec_state = SD_EXEC_RUNNING;
-                        serialHandler.sendInfo("Execution resumed.");
+                        serialHandler.sendInfo(F("Execution resumed."));
                     } else {
-                        serialHandler.sendInfo("Nothing to resume.");
+                        serialHandler.sendInfo(F("Nothing to resume."));
                     }
                     serialHandler.sendOK();
                     break;
                 case GCODE_M25:  // Pause execution
                     if (sd_exec_state == SD_EXEC_RUNNING) {
                         sd_exec_state = SD_EXEC_PAUSED;
-                        serialHandler.sendInfo("Execution paused.");
+                        serialHandler.sendInfo(F("Execution paused."));
                     } else {
-                        serialHandler.sendInfo("Not running.");
+                        serialHandler.sendInfo(F("Not running."));
                     }
                     serialHandler.sendOK();
                     break;
                 case GCODE_M114: // Get Current Position
-                    serialHandler.sendPosition(current_position_mm.x, current_position_mm.y, current_position_mm.z);
+                {
+                    long now_steps[3];
+                    planner.get_position(now_steps);
+                    Point3D now_mm = kinematics.stepsToMm(now_steps);
+                    serialHandler.sendPosition(now_mm.x, now_mm.y, now_mm.z);
+                }
                     serialHandler.sendOK();
                     break;
                 case GCODE_M115: // Get Firmware Info (already sent by SerialHandler during setup)
@@ -426,38 +552,47 @@ void loop() {
                     break;
                 case GCODE_M119: // Get Endstop Status
                     serialHandler.sendEndstopStatus(endstops.isTriggered('X'), endstops.isTriggered('Y'), endstops.isTriggered('Z'));
+                    serialHandler.sendInfo(digitalRead(PROBE_PIN) ? F("probe: open") : F("probe: closed"));
                     serialHandler.sendOK();
                     break;
-                case GCODE_M410: // Quickstop
-                    // Also clear G-code buffer for quickstop
-                    while(!gcodeBuffer.isEmpty()) {
-                        ParsedGCodeCommand dummy_cmd;
-                        gcodeBuffer.pop(dummy_cmd); // Pop all commands
-                    }
-                    stepperControl.disableSteppers(); // Emergency stop effect
-                    // Further actions (reset state) can be added here
-                    serialHandler.sendInfo("M410: Quickstop initiated. G-code buffer cleared.");
+                case GCODE_M400:
                     serialHandler.sendOK();
+                    break;
+                case GCODE_M204:
+                    if (cmd.m220_args.has_s) planner.set_accel(constrain(cmd.m220_args.s_val, 50, 3000));
+                    serialHandler.sendOK();
+                    break;
+                case GCODE_M810:
+                    if (cmd.move.has_z) guard_height = constrain(cmd.move.z_val, 0, Z_MAX_POS);
+                    if (cmd.move.has_s) guard_ms = (unsigned long)(constrain(cmd.move.s_val, 0, 600) * 1000);
+                    serialHandler.sendOK();
+                    break;
+                case GCODE_G38:
+                    probeDown(cmd);
+                    serialHandler.sendOK();
+                    break;
+                case GCODE_M410: // Taken in SerialHandler; only a file on the card can bring one here
+                    stop_requested = true;
                     break;
                 case GCODE_M503: // Report Settings
-                    serialHandler.sendInfo("Reporting settings (placeholder)...");
+                    serialHandler.sendInfo(F("Reporting settings (placeholder)..."));
                     // Current position
-                    serialHandler.sendInfo(("Current position (mm): X:" + String(current_position_mm.x) + 
+                    serialHandler.sendInfo((String(F("Current position (mm): X:")) + String(current_position_mm.x) + 
                                             " Y:" + String(current_position_mm.y) + 
                                             " Z:" + String(current_position_mm.z)).c_str());
                     // Positioning mode
-                    serialHandler.sendInfo(("Positioning mode: " + String(absolute_mode ? "Absolute" : "Relative")).c_str());
+                    serialHandler.sendInfo((String(F("Positioning mode: ")) + String(absolute_mode ? "Absolute" : "Relative")).c_str());
                     // Speed factor
-                    serialHandler.sendInfo(("Speed factor: " + String(speed_factor) + "%").c_str());
+                    serialHandler.sendInfo((String(F("Speed factor: ")) + String(speed_factor) + "%").c_str());
                     // Stepper timeout
-                    serialHandler.sendInfo(("Stepper timeout (ms): " + String(stepper_disable_timeout_ms)).c_str());
+                    serialHandler.sendInfo((String(F("Stepper timeout (ms): ")) + String(stepper_disable_timeout_ms)).c_str());
                     // Homing status
-                    serialHandler.sendInfo(("Homed: X:" + String(homing.isHomedX() ? "true" : "false") +
+                    serialHandler.sendInfo((String(F("Homed: X:")) + String(homing.isHomedX() ? "true" : "false") +
                                             " Y:" + String(homing.isHomedY() ? "true" : "false") +
                                             " Z:" + String(homing.isHomedZ() ? "true" : "false")).c_str());
                     // Feedrates
-                    serialHandler.sendInfo(("Max XY Speed (mm/s): " + String(MAX_VELOCITY_XY)).c_str());
-                    serialHandler.sendInfo(("Max Z Speed (mm/s): " + String(MAX_VELOCITY_Z)).c_str());
+                    serialHandler.sendInfo((String(F("Max XY Speed (mm/s): ")) + String(MAX_VELOCITY_XY)).c_str());
+                    serialHandler.sendInfo((String(F("Max Z Speed (mm/s): ")) + String(MAX_VELOCITY_Z)).c_str());
                     serialHandler.sendOK();
                     break;
                 case GCODE_M999: { // Motor Raw Test (per-axis diagnostic)
@@ -477,13 +612,13 @@ void loop() {
 
                     snprintf(msg_buf, sizeof(msg_buf), "M999: %c raw test complete. Did the motor move?", test_axis);
                     serialHandler.sendInfo(msg_buf);
-                    serialHandler.sendInfo("If YES: AccelStepper config issue. If NO: hardware issue (wiring/driver/current).");
+                    serialHandler.sendInfo(F("If YES: AccelStepper config issue. If NO: hardware issue (wiring/driver/current)."));
                     serialHandler.sendOK();
                     break;
                 }
                 case GCODE_UNKNOWN:
                     // Should be caught by SerialHandler, but defensive check
-                    serialHandler.sendError(ERR_UNKNOWN_COMMAND, "Unknown command encountered in main loop.");
+                    serialHandler.sendError(ERR_UNKNOWN_COMMAND, F("Unknown command encountered in main loop."));
                     serialHandler.sendOK();
                     break;
             }

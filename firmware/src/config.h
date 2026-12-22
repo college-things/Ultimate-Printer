@@ -9,9 +9,9 @@
 //                               VERSION INFO
 //===========================================================================
 #define FIRMWARE_VERSION_MAJOR  1
-#define FIRMWARE_VERSION_MINOR  5
+#define FIRMWARE_VERSION_MINOR  6
 #define FIRMWARE_VERSION_PATCH  0
-#define FIRMWARE_VERSION_STRING "1.5.0"
+#define FIRMWARE_VERSION_STRING "1.6.0"
 #define BOARD_TYPE              "MKS_Gen_v1.4"
 
 //===========================================================================
@@ -172,10 +172,11 @@
 #define ICON_MOVING    ">" // Example: arrow
 #define ICON_IDLE      "=" // Example: two lines
 
-// Potentiometer (analog speed control)
-#define POT_PIN         A0    // Analog input for speed potentiometer
-#define POT_MIN_SPEED   10    // Minimum speed percent
-#define POT_MAX_SPEED   200   // Maximum speed percent
+// The speed knob is gone: its pin, A0, is pin 54, the X motor's step pin. Reading it gave the X motor's state, and
+// the speed jumped to 10% by itself. Speed is set with M220 or on the display.
+
+// Contact probe: a switch between Z_MAX and ground, for G38.2. Either kind of switch will do.
+#define PROBE_PIN       19
 
 // Safety Features
 #define MAX_ALLOWED_JUMP_MM     1000.0 // Maximum allowed jump in single G0/G1 command (mm)

@@ -4,6 +4,7 @@
 #define GCODE_COMMANDS_H
 
 #include <Arduino.h>
+#include <string.h>
 
 // Define possible G-code command types
 enum GCodeType {
@@ -12,6 +13,7 @@ enum GCodeType {
     GCODE_G0,  // Rapid Move
     GCODE_G1,  // Linear Move
     GCODE_G28, // Home
+    GCODE_G38, // Move until the probe input changes
     GCODE_G90, // Absolute Positioning
     GCODE_G91, // Relative Positioning
     GCODE_G92, // Set Position
@@ -24,9 +26,12 @@ enum GCodeType {
     GCODE_M114, // Get Current Position
     GCODE_M115, // Get Firmware Info
     GCODE_M119, // Get Endstop Status
+    GCODE_M204, // Set XY acceleration
     GCODE_M220, // Set Speed Factor
+    GCODE_M400, // Wait until every move is finished
     GCODE_M410, // Quickstop
     GCODE_M503, // Report Settings
+    GCODE_M810, // Lift the pen if the computer goes silent
     GCODE_M999  // Z Motor Raw Test (diagnostic)
 };
 
@@ -79,10 +84,9 @@ struct ParsedGCodeCommand {
         M999Params  m999_args;
     };
 
-    // Default constructor to initialize the union (optional, but good practice)
-    // For unions, it's good to explicitly initialize one member if there are non-POD types
-    // or to ensure a known state. For PODs, it's less critical.
-    ParsedGCodeCommand() : type(GCODE_UNKNOWN) { } // Initialize type and default-construct union
+    // Everything starts at zero. Left alone, G28's "all axes" flag kept whatever was in memory, and `G28 X` could home
+    // the bed and the pen too.
+    ParsedGCodeCommand() { memset((void*)this, 0, sizeof(*this)); }
 };
 
 #endif // GCODE_COMMANDS_H

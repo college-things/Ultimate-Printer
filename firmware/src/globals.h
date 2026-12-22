@@ -15,6 +15,9 @@ extern float speed_factor;
 extern long stepper_disable_timeout_ms; // 0 means never disable, or specific timeout in ms
 extern unsigned long last_stepper_activity_time;
 
+extern unsigned long last_serial_time;     // millis() of the last whole line received
+extern bool stop_requested;                // M410 has arrived
+
 // Global instances of core modules (defined in their respective .cpp files)
 #include "motion/homing.h"
 #include "io/endstops.h"

@@ -175,7 +175,7 @@ private:
 };
 
 // Plot preview screen - shows scaled XY path during G-code execution
-#define PLOT_PREVIEW_MAX_SEGMENTS 200
+#define PLOT_PREVIEW_MAX_SEGMENTS 110
 
 struct PreviewSegment {
     uint8_t x0, y0, x1, y1;

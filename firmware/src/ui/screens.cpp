@@ -1,5 +1,6 @@
 // SimplePlotter_Firmware/src/ui/screens.cpp
 
+#include "../motion/planner.h"
 #include "screens.h"
 #include "lcd_menu.h"
 #include "ui_helpers.h"
@@ -326,6 +327,7 @@ void PenSettingsScreen::onButtonClick() {
 
     if (_selectedItem == 2) {
         // Test pen: move Z down then up
+        if (!planner.idle()) return;
         long downSteps = (long)(pen_down_z * Z_STEPS_PER_MM);
         long upSteps = (long)(pen_up_z * Z_STEPS_PER_MM);
         stepperControl.enableSteppers();
@@ -342,6 +344,7 @@ void PenSettingsScreen::onButtonClick() {
 
     if (_selectedItem == 3) {
         // Raw Z motor test - bypasses AccelStepper, directly toggles pins
+        if (!planner.idle()) return;
         stepperControl.testZMotorDirect(800, 500);
         return;
     }

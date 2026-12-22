@@ -2,6 +2,11 @@
 
 #include "serial_handler.h"
 
+#include "../globals.h"
+
+unsigned long last_serial_time = 0;
+bool stop_requested = false;
+
 // Global instance
 SerialHandler serialHandler;
 
@@ -33,7 +38,7 @@ void SerialHandler::handleSerialInput() {
             } else {
                 // Line overflow, discard current line and report error if needed
                 // For now, just reset and silently discard the overflowing part
-                sendError(ERR_BUFFER_OVERFLOW, "Incoming line too long");
+                sendError(ERR_BUFFER_OVERFLOW, F("Incoming line too long"));
                 _line_idx = 0;
                 _serial_line[0] = '\0';
             }
@@ -55,16 +60,20 @@ void SerialHandler::processIncomingLine() {
         return;
     }
     
+    last_serial_time = millis();
+    if (cmd.type == GCODE_M410) {       // does not wait its turn
+        stop_requested = true;
+        return;
+    }
+
     if (gcodeBuffer.isFull()) {
-        serialHandler.sendError(ERR_BUFFER_OVERFLOW, "Command buffer full");
+        serialHandler.sendError(ERR_BUFFER_OVERFLOW, F("Command buffer full"));
         serialHandler.sendOK(); // Send ok even for errors, allows PC to proceed
         return;
     }
 
     gcodeBuffer.push(cmd);
-    // DO NOT send OK here. The main loop will pop the command, execute it,
-    // and then send OK (or data + OK) once it's ready for the next command.
-    // This implements the "blocking mode: Wait for ok before sending next command".
+    // The main loop answers `ok` once the command is taken: a move when it is queued, anything else when it is done.
 }
 
 void SerialHandler::sendOK() {
@@ -84,6 +93,18 @@ void SerialHandler::sendError(ErrorCode code, const char* description) {
 void SerialHandler::sendInfo(const char* message) {
     Serial.print(F("// "));
     Serial.println(message);
+}
+
+void SerialHandler::sendInfo(const __FlashStringHelper* message) {
+    Serial.print(F("// "));
+    Serial.println(message);
+}
+
+void SerialHandler::sendError(ErrorCode code, const __FlashStringHelper* description) {
+    Serial.print(F("error: "));
+    Serial.print(code);
+    Serial.print(F(" - "));
+    Serial.println(description);
 }
 
 void SerialHandler::sendPosition(float x, float y, float z) {

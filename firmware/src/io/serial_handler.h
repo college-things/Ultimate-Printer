@@ -34,6 +34,9 @@ public:
     void sendOK();
     void sendError(ErrorCode code, const char* description = nullptr);
     void sendInfo(const char* message);
+    // Fixed texts stay in flash: the board has 8 KB of RAM and they took a quarter of it.
+    void sendInfo(const __FlashStringHelper* message);
+    void sendError(ErrorCode code, const __FlashStringHelper* description);
     void sendPosition(float x, float y, float z);
     void sendFirmwareInfo();
     void sendEndstopStatus(bool x_min_triggered, bool y_min_triggered, bool z_min_triggered);

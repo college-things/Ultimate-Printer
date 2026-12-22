@@ -35,7 +35,8 @@ private:
     int _history_depth;
 
     unsigned long _last_redraw_time;
-    bool _needs_redraw = false; // Deferred redraw flag
+    bool _needs_redraw = false;
+    bool _drawing = false;                // a picture is being sent, strip by strip // Deferred redraw flag
     static const unsigned long REDRAW_INTERVAL_MS = 150; // Redraw rate for static elements
 
     void _drawCurrentScreen(); // Internal function to draw the active screen

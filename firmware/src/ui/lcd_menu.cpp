@@ -5,6 +5,7 @@
 #include "../globals.h"
 #include "../io/sd_card.h"
 #include "../io/buzzer.h"
+#include "../motion/planner.h"
 
 // Instantiate all specific screen objects
 MainStatusScreen mainStatusScreen;
@@ -123,9 +124,20 @@ void LCDMenu::update() {
             break;
     }
 
+    if (_drawing) {
+        _current_screen->draw();
+        _drawing = u8g2.nextPage();
+        return;
+    }
+    // While moving the picture is refreshed once a second at most.
+    if (!planner.idle() && !_needs_redraw && millis() - _last_redraw_time < 1000) return;
+
     // Redraw periodically for dynamic content, or immediately if flagged
     if (_needs_redraw || millis() - _last_redraw_time > REDRAW_INTERVAL_MS) {
-        _drawCurrentScreen();
+        u8g2.firstPage();
+        u8g2.setFontMode(1);
+        u8g2.setDrawColor(1);
+        _drawing = true;
         _last_redraw_time = millis();
         _needs_redraw = false;
     }
@@ -155,6 +167,7 @@ void LCDMenu::beep(unsigned int duration_ms, unsigned int frequency_hz) {
 }
 
 void LCDMenu::_drawCurrentScreen() {
+    _drawing = false;
     u8g2.firstPage();
     do {
         u8g2.setFontMode(1); // Transparent font background

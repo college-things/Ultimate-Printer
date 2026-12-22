@@ -26,20 +26,20 @@ float Homing::_getMaxPos(char axis) {
 // Perform homing sequence for specified axis
 bool Homing::homeAxis(char axis) {
     if (axis != 'X' && axis != 'Y' && axis != 'Z') {
-        serialHandler.sendError(ERR_INVALID_SYNTAX, "Invalid axis for homing");
+        serialHandler.sendError(ERR_INVALID_SYNTAX, F("Invalid axis for homing"));
         return false;
     }
 
     // DIAGNOSTIC: Check initial endstop state
     bool initial_endstop_state = endstops.isTriggered(axis);
-    serialHandler.sendInfo(("Homing " + String(axis) + ": Initial endstop=" + String(initial_endstop_state ? "TRIGGERED" : "open")).c_str());
+    serialHandler.sendInfo((String(F("Homing ")) + String(axis) + F(": Initial endstop=") + String(initial_endstop_state ? "TRIGGERED" : "open")).c_str());
 
     // DIAGNOSTIC: Check initial position
     long initial_pos = 0;
     if (axis == 'X') initial_pos = stepperControl.getCurrentXSteps();
     else if (axis == 'Y') initial_pos = stepperControl.getCurrentYSteps();
     else if (axis == 'Z') initial_pos = stepperControl.getCurrentZSteps();
-    serialHandler.sendInfo(("Homing " + String(axis) + ": Initial position=" + String(initial_pos) + " steps").c_str());
+    serialHandler.sendInfo((String(F("Homing ")) + String(axis) + F(": Initial position=") + String(initial_pos) + " steps").c_str());
 
     // Determine max travel for the axis (used for stall detection)
     // Use 2x MAX_POS to ensure we can reach the endstop from any starting position,
@@ -52,7 +52,7 @@ bool Homing::homeAxis(char axis) {
     } else if (axis == 'Z') {
         max_travel_steps_for_stall = kinematics.mmToStepsZ(Z_MAX_POS * 2.0f);
     }
-    serialHandler.sendInfo(("Homing " + String(axis) + ": Max travel=" + String(max_travel_steps_for_stall) + " steps").c_str());
+    serialHandler.sendInfo((String(F("Homing ")) + String(axis) + F(": Max travel=") + String(max_travel_steps_for_stall) + " steps").c_str());
 
     // Cap feedrates for Z axis — Z uses leadscrew with high steps/mm.
     // MAX_VELOCITY_Z caps the physical speed to avoid stalling.
@@ -101,12 +101,12 @@ bool Homing::homeAxis(char axis) {
                 yield();
             }
             current_position_mm.z = Z_HOME_POSITION;
-            serialHandler.sendInfo("Z moved to home position");
+            serialHandler.sendInfo(F("Z moved to home position"));
         }
 
         return true;
     } else {
-        serialHandler.sendError(ERR_HOMING_FAILED, "Homing failed for axis");
+        serialHandler.sendError(ERR_HOMING_FAILED, F("Homing failed for axis"));
         // Reset software position to 0 for the failed axis so the next homing attempt
         // moves the full max_travel distance and can reach the endstop from any position.
         long current_x = stepperControl.getCurrentXSteps();
@@ -125,14 +125,14 @@ bool Homing::homeAllAxes() {
     bool z_ok = false, x_ok = false, y_ok = false;
 
     // Print endstop states before homing for diagnostics
-    serialHandler.sendInfo("Pre-homing endstop check:");
+    serialHandler.sendInfo(F("Pre-homing endstop check:"));
     serialHandler.sendEndstopStatus(
         endstops.isTriggered('X'),
         endstops.isTriggered('Y'),
         endstops.isTriggered('Z'));
 
     // Home Z first (pen lift for safety)
-    serialHandler.sendInfo("Homing Z axis...");
+    serialHandler.sendInfo(F("Homing Z axis..."));
     z_ok = homeAxis('Z');
     _is_homed_z = z_ok;
 
@@ -142,12 +142,12 @@ bool Homing::homeAllAxes() {
     }
 
     // Home X (attempt even if Z failed)
-    serialHandler.sendInfo("Homing X axis...");
+    serialHandler.sendInfo(F("Homing X axis..."));
     x_ok = homeAxis('X');
     _is_homed_x = x_ok;
 
     // Home Y (attempt even if X failed)
-    serialHandler.sendInfo("Homing Y axis...");
+    serialHandler.sendInfo(F("Homing Y axis..."));
     y_ok = homeAxis('Y');
     _is_homed_y = y_ok;
 
@@ -160,7 +160,7 @@ bool Homing::homeAllAxes() {
     if (x_ok && y_ok && z_ok) {
         // The pen stays where the switches are: X at its right end, Y at the front; homeAxis has recorded that.
         // Moving to 0,0 here while G28 recorded X as 234 made the next move run the carriage into the frame.
-        serialHandler.sendInfo("All axes homed.");
+        serialHandler.sendInfo(F("All axes homed."));
         return true;
     } else {
         serialHandler.sendError(ERR_HOMING_FAILED, result_buf);
@@ -177,21 +177,21 @@ bool Homing::_singleAxisHomingSequence(char axis, long max_travel_steps, float f
 
     // Pre-check: if endstop is already triggered, back off to clear it first
     if (endstops.getRawState(axis)) {
-        serialHandler.sendInfo("Endstop pre-triggered, clearing...");
+        serialHandler.sendInfo(F("Endstop pre-triggered, clearing..."));
         if (!_moveAwayFromEndstop(axis, HOMING_BACKOFF_MM * 2, fast_feedrate_mm_s, backoff_dir)) {
             stepperControl.disableSteppers();
             return false;
         }
         delay(200); // Mechanical settle
         if (endstops.getRawState(axis)) {
-            serialHandler.sendError(ERR_HOMING_FAILED, "Cannot clear pre-triggered endstop");
+            serialHandler.sendError(ERR_HOMING_FAILED, F("Cannot clear pre-triggered endstop"));
             stepperControl.disableSteppers();
             return false;
         }
     }
 
     // Phase 1: Fast approach towards endstop
-    serialHandler.sendInfo("Homing Phase 1: Fast approach...");
+    serialHandler.sendInfo(F("Homing Phase 1: Fast approach..."));
     if (!_moveUntilTriggered(axis, fast_feedrate_mm_s, max_travel_steps, HOMING_TIMEOUT_S * 1000UL, home_dir)) {
         stepperControl.disableSteppers();
         return false;
@@ -199,7 +199,7 @@ bool Homing::_singleAxisHomingSequence(char axis, long max_travel_steps, float f
     delay(200); // Mechanical settle after endstop contact
 
     // Phase 2: Backoff from endstop (no endstop validation — Marlin approach)
-    serialHandler.sendInfo("Homing Phase 2: Backoff...");
+    serialHandler.sendInfo(F("Homing Phase 2: Backoff..."));
     if (!_moveAwayFromEndstop(axis, HOMING_BACKOFF_MM, fast_feedrate_mm_s, backoff_dir)) {
         stepperControl.disableSteppers();
         return false;
@@ -207,7 +207,7 @@ bool Homing::_singleAxisHomingSequence(char axis, long max_travel_steps, float f
     delay(200); // Mechanical settle before slow approach
 
     // Phase 3: Slow approach towards endstop (precision positioning)
-    serialHandler.sendInfo("Homing Phase 3: Slow approach...");
+    serialHandler.sendInfo(F("Homing Phase 3: Slow approach..."));
     // The maximum distance for the slow approach needs generous margin to account for any overshoot
     long slow_approach_max_steps = 0;
     if (axis == 'X') slow_approach_max_steps = kinematics.mmToStepsX(HOMING_BACKOFF_MM * 4);
@@ -249,7 +249,7 @@ bool Homing::_singleAxisHomingSequence(char axis, long max_travel_steps, float f
     }
 
     // Phase 4: Set zero position (handled by calling function homeAxis)
-    stepperControl.disableSteppers(); // Disable steppers after homing
+    // The motors stay on: let go and grabbed again they settled up to a quarter of a millimetre away.
     return true;
 }
 
@@ -280,9 +280,9 @@ bool Homing::_moveUntilTriggered(char axis, float speed_mm_s, long max_distance_
         stepperControl.moveAxisBy('Z', direction * max_distance_steps);
     }
 
-    serialHandler.sendInfo(("Moving " + String(axis) + ": Start pos=" + String(current_axis_pos_at_start) +
-                           ", target offset=" + String(direction * max_distance_steps) +
-                           ", speed=" + String(speed_steps_per_s) + " steps/s").c_str());
+    serialHandler.sendInfo((String(F("Moving ")) + String(axis) + F(": Start pos=") + String(current_axis_pos_at_start) +
+                           F(", target offset=") + String(direction * max_distance_steps) +
+                           F(", speed=") + String(speed_steps_per_s) + " steps/s").c_str());
 
     unsigned long start_time = millis();
     unsigned long last_ui_update = 0; // Track last LCD update for spinner animation
@@ -295,7 +295,7 @@ bool Homing::_moveUntilTriggered(char axis, float speed_mm_s, long max_distance_
             if (axis == 'X') final_pos = stepperControl.getCurrentXSteps();
             else if (axis == 'Y') final_pos = stepperControl.getCurrentYSteps();
             else if (axis == 'Z') final_pos = stepperControl.getCurrentZSteps();
-            serialHandler.sendInfo(("TIMEOUT " + String(axis) + ": Moved " + String(abs(current_axis_pos_at_start - final_pos)) + " steps").c_str());
+            serialHandler.sendInfo((String(F("TIMEOUT ")) + String(axis) + F(": Moved ") + String(abs(current_axis_pos_at_start - final_pos)) + " steps").c_str());
             stepperControl.stopAxis(axis);
             return false; // Homing timeout handled by calling function
         }
@@ -309,7 +309,7 @@ bool Homing::_moveUntilTriggered(char axis, float speed_mm_s, long max_distance_
             if (axis == 'X') final_pos = stepperControl.getCurrentXSteps();
             else if (axis == 'Y') final_pos = stepperControl.getCurrentYSteps();
             else if (axis == 'Z') final_pos = stepperControl.getCurrentZSteps();
-            serialHandler.sendInfo(("STALL " + String(axis) + ": Moved " + String(abs(current_axis_pos_at_start - final_pos)) +
+            serialHandler.sendInfo((String(F("STALL ")) + String(axis) + F(": Moved ") + String(abs(current_axis_pos_at_start - final_pos)) +
                                    " steps, endstop never triggered").c_str());
             stepperControl.stopAxis(axis);
             return false; // Max travel reached without endstop trigger handled by calling function
@@ -330,7 +330,7 @@ bool Homing::_moveUntilTriggered(char axis, float speed_mm_s, long max_distance_
     if (axis == 'X') final_pos = stepperControl.getCurrentXSteps();
     else if (axis == 'Y') final_pos = stepperControl.getCurrentYSteps();
     else if (axis == 'Z') final_pos = stepperControl.getCurrentZSteps();
-    serialHandler.sendInfo(("TRIGGERED " + String(axis) + ": Moved " + String(abs(current_axis_pos_at_start - final_pos)) + " steps").c_str());
+    serialHandler.sendInfo((String(F("TRIGGERED ")) + String(axis) + F(": Moved ") + String(abs(current_axis_pos_at_start - final_pos)) + " steps").c_str());
 
     // Stop the stepper instantly (no deceleration overshoot)
     stepperControl.stopAxisImmediate(axis);
@@ -373,8 +373,8 @@ bool Homing::_moveAwayFromEndstop(char axis, float distance_mm, float speed_mm_s
         stepperControl.moveAxisTo('Z', new_target_pos_steps);
     }
 
-    serialHandler.sendInfo(("Backoff " + String(axis) + ": " + String(distance_mm) + "mm (" + String(move_distance_steps) +
-                           " steps) from " + String(current_pos_steps) + " to " + String(new_target_pos_steps)).c_str());
+    serialHandler.sendInfo((String(F("Backoff ")) + String(axis) + ": " + String(distance_mm) + "mm (" + String(move_distance_steps) +
+                           F(" steps) from ") + String(current_pos_steps) + " to " + String(new_target_pos_steps)).c_str());
 
     // Block until movement is complete (or timeout)
     // Calculate an approximate timeout based on distance and speed
@@ -385,7 +385,7 @@ bool Homing::_moveAwayFromEndstop(char axis, float distance_mm, float speed_mm_s
         wdt_reset(); // Feed watchdog timer
 
         if (millis() - start_time > timeout_calc_ms) {
-            serialHandler.sendInfo(("Backoff " + String(axis) + " TIMEOUT after " + String(millis() - start_time) + "ms").c_str());
+            serialHandler.sendInfo((String(F("Backoff ")) + String(axis) + F(" TIMEOUT after ") + String(millis() - start_time) + "ms").c_str());
             return false; // Backoff timeout handled by calling function
         }
         stepperControl.runAxis(axis);
@@ -402,7 +402,7 @@ bool Homing::_moveAwayFromEndstop(char axis, float distance_mm, float speed_mm_s
     if (axis == 'X') final_pos = stepperControl.getCurrentXSteps();
     else if (axis == 'Y') final_pos = stepperControl.getCurrentYSteps();
     else if (axis == 'Z') final_pos = stepperControl.getCurrentZSteps();
-    serialHandler.sendInfo(("Backoff " + String(axis) + " complete: final pos=" + String(final_pos)).c_str());
+    serialHandler.sendInfo((String(F("Backoff ")) + String(axis) + F(" complete: final pos=") + String(final_pos)).c_str());
 
     return true;
 }
