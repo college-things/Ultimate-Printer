@@ -20,6 +20,8 @@ It joins three projects: the plotter and its firmware from [Pen-Plotter](https:/
 | Setting the pencil, writing | Tested against a stand-in for the board. **Nothing has been written on paper yet.** |
 | Firmware 1.5.0 | Compiles. Not flashed. |
 
+The plan for joining all of it into one app is in [SYSTEM.md](SYSTEM.md) (in Russian).
+
 ## Write a sheet
 
 ```sh
@@ -40,7 +42,7 @@ Claude can drive the same machine through the MCP server in this folder (`.mcp.j
 
 ### Holding the sheet
 
-`cad/parts.py: sheet_corner`, four of them, printed flat with no supports (`.venv/bin/python cad/build.py` writes the STL). They work like photo corners: put the sheet on the plate, slip a corner on each of its corners, stick the ledges down with thin double-sided tape. After that sheets of the same size slide in and out. Dark filament is easier to tell from paper. Nothing may reach past the plate's side edges: the Z motors stand a few millimetres from them.
+Tape, for now. The printed corners in `cad/parts.py` are dropped: they left 0.5 mm to the plate's edge and cannot hold a notebook. SYSTEM.md says what replaces them.
 
 The pen reaches 188 mm down from the plate's back edge, so the last 25 mm or so of a notebook sheet stay empty; long text goes on to the next page.
 
