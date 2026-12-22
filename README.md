@@ -18,7 +18,7 @@ It joins three projects: the plotter and its firmware from [Pen-Plotter](https:/
 | Mac window (`apps/mac`) | Builds, starts the engine and reaches the plotter and the phone. Its buttons have not been tried yet. |
 | Engine (`writemachine/station.py`) | Tested against a stand-in for the board, and with Inkwell on a real photo. |
 | Inkwell's G-code for the page on the bed | Works on photos from the phone: finds the page, its height (to about 1 mm) and its free rows, and writes a checked program in about 3 s. Squared paper only. |
-| Floating pencil holder (`cad/float_holder.py`) | Printed in PLA. Not fitted yet. |
+| Head with a floating pencil (`cad/float_holder.py`) | Rebuilt on the old head's own base and switch arm, and laid over a photo of the real one. To be printed. The first print was a mirror image, with a peg too thick for the bore: do not use it. |
 | Notebook straps (`cad/parts.py`) | Thickened for soft TPU (90A); on the 3D printer now. |
 | Writing | **Nothing has been written on paper yet.** |
 

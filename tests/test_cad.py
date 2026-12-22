@@ -95,6 +95,20 @@ def test_floating_holder_moves_freely_and_fits_the_carriage():
     assert p.stiffness() < 0.3 and p.strain() < 0.006                        # the coins press, not the leaves
 
 
+def test_the_head_is_not_its_own_mirror_image():
+    """Seen from the front with Z up the X switch's arm is on the right, as on the holder that is on the machine."""
+    import float_holder
+    head = float_holder.printable(float_holder.build())
+    right, back, up = np.eye(3)
+    from common import box
+    assert np.dot(np.cross(right, back), up) == 1                            # the frame an STL is read in
+    arm = head ^ box(20, 60, 0, 12, -7.1, -5.4)                              # behind the front parts, Y to the back
+    assert arm.volume() > 90
+    assert (head ^ box(-60, -20, 5, 12, -7.1, -5.4)).volume() == 0
+    holes = [(head ^ box(x - 1, x + 1, 7.6, 12.4, z - 1, z + 1)).volume() for x, z in float_holder.SCREWS]
+    assert holes == [0, 0, 0]
+
+
 def test_parts_are_turned_for_printing_not_mirrored():
     from common import TURNS
     for axis, turn in TURNS.items():
