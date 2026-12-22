@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from manifold3d import Manifold
+from manifold3d import CrossSection, Manifold
 
 from common import M3, M5, box, rod, slot
 
@@ -44,6 +44,19 @@ def rod_clamp(axis_height: float = 14.0) -> Manifold:
         part -= rod([x, 10, -1], [0, 0, 1], top + 2, M5)
         part -= rod([x, 10, 7], [0, 0, 1], top, 9.6)                          # room for the bolt head
     return part
+
+
+def sheet_corner(leg: float = 16.0, flange: float = 7.0, wing: float = 22.0) -> Manifold:
+    """Holds one corner of a loose sheet on the old plotter's bare plate, as a photo corner holds a photo. Four alike,
+    stuck down with thin double-sided tape around the sheet itself, so any sheet size works. Modelled as printed,
+    upside down: the lip lies on the printer, the ledge for the tape is on top. The sheet's corner is at 0,0.
+
+    It stands 1.2 mm high and does not reach past the plate's edge: the Z motors stand a few millimetres from it.
+    A 205 mm sheet with two flanges is 219 mm, just inside the 220 mm plate."""
+    lip = CrossSection([[(-flange, -flange), (wing, -flange), (wing, 0), (leg, 0), (0, leg), (0, wing), (-flange, wing)]])
+    ledge = CrossSection([[(-flange, -flange), (wing, -flange), (wing, 0), (0, 0), (0, wing), (-flange, wing)]])
+    ledge -= CrossSection.circle(1.2)                                         # the sheet's tip never folds against a wall
+    return lip.extrude(0.8) + ledge.extrude(0.5).translate([0, 0, 0.7])       # 0.4 mm of room under the lip
 
 
 def rod_socket(through: bool = False) -> Manifold:
@@ -203,6 +216,7 @@ def head_adapter(width: float = 106.0, height: float = 52.0) -> Manifold:
 # name: (how many, the solid, which model axis points up on the printer, what it is for)
 def catalogue() -> dict[str, tuple[int, Manifold, str, str]]:
     return {
+        "sheet_corner": (4, sheet_corner(), "z", "holds a loose sheet on the old plotter's bare plate, double-sided tape"),
         "rod_clamp": (4, rod_clamp(), "y", "Y rods on the front and back cross members"),
         "rod_socket_low": (2, rod_socket(False), "z", "foot of each Z rod, on the middle cross member"),
         "rod_socket_top": (2, rod_socket(True), "z", "top of each Z rod, under the top beam"),

@@ -162,7 +162,9 @@ class Sheet:
 
 def _grid(photo_path: Path, photo: np.ndarray, camera: Camera, corners: np.ndarray, folder: Path) -> tuple[str, Mesh] | None:
     """The printed grid on the sheet, if Inkwell finds one whose squares are really 5 mm on the bed."""
-    pixels = apply_homography(np.linalg.inv(camera.to_bed), corners)
+    # Only the part the pen can reach is given to the layout, so long text goes on to a next page in time.
+    machine = plotter()
+    pixels = apply_homography(np.linalg.inv(camera.to_bed), np.clip(corners, [1, 1], [machine.x_max - 1, machine.y_max - 1]))
     low = np.maximum(pixels.min(axis=0).astype(int), 0)
     high = np.minimum(np.ceil(pixels.max(axis=0)).astype(int), [photo.shape[1], photo.shape[0]])
     crop = ",".join(str(int(v)) for v in (*low, *(high - low)))

@@ -67,3 +67,13 @@ def test_software_defaults_match_the_machine_model():
     assert n.page_width == m.page_width and n.page_height == m.page_height
     assert n.spine_x - n.page_width + m.margin >= 0 and n.spine_x + n.page_width - m.margin <= Limits().x_max
     assert n.top_y <= Limits().y_max
+
+
+def test_sheet_corners_hold_a_notebook_sheet_inside_the_plate():
+    import parts
+    from common import box, size
+    corner = parts.sheet_corner()
+    assert size(corner)[2] < 1.5                                             # the pencil holder passes over it
+    assert (corner ^ box(0, 40, 0, 40, 0.81, 5)).volume() < 1e-6             # nothing where the sheet lies
+    assert (corner ^ box(0, 40, 0, 40, 0, 0.8)).volume() > 50                # and a lip over it
+    assert 205 + 2 * -corner.bounding_box()[0] < 220

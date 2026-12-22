@@ -16,7 +16,8 @@ It joins three projects: the plotter and its firmware from [Pen-Plotter](https:/
 | Phone (Pixel 6a over USB) as camera | Works. The bare plate gives the map from photo to millimetres; its four corners agree to within 1 mm. |
 | Finding the sheet | Within 0.6 mm on made-up sheets pasted into real photos of the bed. Not yet tried with real paper. |
 | Text to program, with preview | Works, on plain and on squared sheets (made-up sheets, as above). |
-| Homing, setting the pencil, writing | Tested against a stand-in for the board. **Not yet run on the machine; nothing has been written on paper.** |
+| Homing and moves with an empty holder | Work on the machine; the bed comes back to within 0.1 mm. |
+| Setting the pencil, writing | Tested against a stand-in for the board. **Nothing has been written on paper yet.** |
 | Firmware 1.5.0 | Compiles. Not flashed. |
 
 ## Write a sheet
@@ -37,6 +38,12 @@ It joins three projects: the plotter and its firmware from [Pen-Plotter](https:/
 
 Claude can drive the same machine through the MCP server in this folder (`.mcp.json`).
 
+### Holding the sheet
+
+`cad/parts.py: sheet_corner`, four of them, printed flat with no supports (`.venv/bin/python cad/build.py` writes the STL). They work like photo corners: put the sheet on the plate, slip a corner on each of its corners, stick the ledges down with thin double-sided tape. After that sheets of the same size slide in and out. Dark filament is easier to tell from paper. Nothing may reach past the plate's side edges: the Z motors stand a few millimetres from them.
+
+The pen reaches 188 mm down from the plate's back edge, so the last 25 mm or so of a notebook sheet stay empty; long text goes on to the next page.
+
 ## Two things to know about this plotter
 
 Both are in firmware up to 1.4.0, fixed in `firmware/` as 1.5.0, and worked around here for as long as the old one is on the board.
@@ -50,7 +57,7 @@ Build the firmware with `pio run` in `firmware/`.
 
 ```sh
 python3 -m venv .venv
-.venv/bin/pip install -e . pytest manifold3d trimesh matplotlib pyserial mcp
+.venv/bin/pip install -e . pytest "manifold3d<4" trimesh matplotlib pyserial mcp
 tools/inkplan/build.sh
 .venv/bin/python -m pytest -q
 ```
