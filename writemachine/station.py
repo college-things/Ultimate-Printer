@@ -49,6 +49,7 @@ class Pen:
     z_offset: float = 3.0
     press_mm: float = 2.0
     lift_mm: float = 2.0            # over the point of touch; the holder lets the pencil sink by 0.4 when it lifts
+    hop_mm: float = 1.2             # the same between the strokes of a word, once the paper's height is known by touch
 
     @classmethod
     def load(cls) -> "Pen":
@@ -288,10 +289,12 @@ def _inkplot(*arguments: str) -> None:
         raise ValueError((said.stderr or said.stdout).strip().splitlines()[-1] if (said.stderr or said.stdout).strip() else "Inkwell failed")
 
 
-def _settings(folder: Path) -> Path:
-    """What Inkwell has to know about the pen and the machine."""
+def _settings(folder: Path, touched: bool = False) -> Path:
+    """What Inkwell has to know about the pen and the machine. A height read from the photo may be a millimetre out, too
+    much for short lifts; so those are used only on paper whose height was found by touch."""
     pen, machine, path = Pen.load(), plotter(), folder / "settings.json"
     path.write_text(json.dumps({"pen_offset_x": pen.dx, "pen_offset_y": pen.dy, "z_offset": pen.z_offset, "pen_up_mm": pen.lift_mm,
+                                "pen_hop_mm": min(pen.hop_mm, pen.lift_mm) if touched else pen.lift_mm,
                                 "pen_down_mm": -pen.press_mm, "travel_feed": machine.travel_feed, "reach": reach(pen)}, indent=2))
     return path
 
@@ -313,7 +316,7 @@ def prepare(text_path: Path, folder: Path, hand: str = "", size: float = 1.0, ro
     if photo_path is None:
         photo_path = folder / "bed.jpg"
         photograph(photo_path)
-    ask = ["plan", "--photo", str(photo_path), "--upright", "--camera", str(CAMERA), "--settings", str(_settings(folder)),
+    ask = ["plan", "--photo", str(photo_path), "--upright", "--camera", str(CAMERA), "--settings", str(_settings(folder, height is not None)),
            "--text", str(text_path), "--size", str(size), "--seed", str(seed), "--out", str(folder)]
     for name, value in (("--hand", hand), ("--rows", rows), ("--height", height)):
         if value not in ("", None):

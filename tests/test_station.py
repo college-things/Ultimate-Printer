@@ -132,6 +132,13 @@ def test_inkwell_is_told_where_the_tip_is(board, tmp_path, monkeypatch):
     assert moves(board) == []
 
 
+def test_short_lifts_are_only_for_paper_that_was_touched(tmp_path):
+    guessed = json.loads(station._settings(tmp_path).read_text())
+    touched = json.loads(station._settings(tmp_path, touched=True).read_text())
+    assert guessed["pen_hop_mm"] == guessed["pen_up_mm"]
+    assert touched["pen_down_mm"] < 0 < touched["pen_hop_mm"] < touched["pen_up_mm"]
+
+
 def test_a_tap_on_the_phone_stops_the_pen(board, tmp_path, monkeypatch):
     station.home()
     program = tmp_path / "page.gcode"
