@@ -51,7 +51,10 @@ def notebook_strap(plate: float = 220.0, plate_thickness: float = 3.0, width: fl
     margin, hooked on the front edge. Two are used, one by the fold and one on the outer margin; any thickness fits.
 
     They run front to back because beside the plate there are only 3 to 4 mm to the Z motors. The band is printed on
-    its edge, so its layers run the whole length. It is shorter than the plate by `stretch`, which is about 10 N."""
+    its edge, so its layers run the whole length. It is shorter than the plate by `stretch`, which is about 10 N.
+
+    Under the plate there are about 10 mm to the carriage, but springs stand 8 mm from its corners: the straps go at
+    X 30 or more and X 220 or less on the machine."""
     long = plate * (1 - stretch)
     wall, lip, under = 2.2, 4.5, 2.6
     top, low = thickness, -plate_thickness - 0.3

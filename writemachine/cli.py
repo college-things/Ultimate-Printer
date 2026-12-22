@@ -176,7 +176,7 @@ def cmd_station(args) -> int:
         if args.command == "connect":
             print(station.connect(args.port))
         elif args.command == "home":
-            if not (args.yes or input("Is the plate free from X 180 on? Z goes down there. [yes/no] ").strip().lower() in ("y", "yes")):
+            if not (args.yes or input("Is the plate free from X 205 on? Z goes down there. [yes/no] ").strip().lower() in ("y", "yes")):
                 return 1
             station.home()
             print("homed")

@@ -88,6 +88,10 @@ def test_floating_holder_moves_freely_and_fits_the_carriage():
     import float_holder
     p = float_holder.FloatHolder()
     assert float_holder.check(float_holder.build(p), p) == []
+    # With Z at its switch the holder's lower face is 30 mm above the plate; the coins' pocket hangs over the notebook.
+    from common import box
+    over_page = float_holder.whole(float_holder.build(p)) ^ box(-60, p.pencil[0] - 8, -30, 30, -40, 10)
+    assert over_page.bounding_box()[2] + 30 > 9
     assert p.stiffness() < 0.3 and p.strain() < 0.006                        # the coins press, not the leaves
 
 

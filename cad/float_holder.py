@@ -42,6 +42,7 @@ class FloatHolder:
     gap: float = 0.4                # under the finger as printed; it settles by this much
     travel: float = 4.0
     pocket: float = 26.4            # a 2 euro coin is 25.75
+    pocket_floor: float = -20.5     # 9.5 above the plate when Z is at its switch: a notebook may lie under the pocket
     pencil: tuple[float, float] = (-12.0, 17.0)
 
     @property
@@ -99,8 +100,8 @@ def build(p: FloatHolder = FloatHolder()) -> dict[str, Manifold]:
     wall = 1.6
     cup_x0 = left - p.pocket - wall
     cup_back = p.front - p.pocket - 2 * wall
-    cup = box(cup_x0, left + 0.01, cup_back, p.front, low - 2.0, -4.0)
-    cup -= box(cup_x0 + wall, left, cup_back + wall, p.front - wall, low - 2.0 + 1.6, 10)
+    cup = box(cup_x0, left + 0.01, cup_back, p.front, p.pocket_floor, -4.0)
+    cup -= box(cup_x0 + wall, left, cup_back + wall, p.front - wall, p.pocket_floor + 1.6, 10)
     cup += box(left - 0.01, left + 0.01, p.back, p.front, low - 2, -4)
     block += cup
     # Hexagonal bore with a flat to the front: the screw pushes the pencil into the two flats behind.

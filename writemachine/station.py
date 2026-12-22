@@ -36,7 +36,7 @@ PLOTTER = ROOT / "config" / "old_plotter.json"
 PEN = ROOT / "config" / "pen.json"
 INKPLOT = Path.home() / "Projects" / "handwriter_ai-plotter" / "build" / "inkplot" / "inkplot"
 
-# Right of a notebook that lies at the plate's left edge: the head hides nothing there, and may go down to the plate.
+# Right of the notebook: the head hides nothing there, and may go down to the plate.
 PARK_X = 234.0
 PARK_Z = 25.0
 
@@ -125,7 +125,7 @@ def _check_firmware() -> None:
 def home() -> None:
     """MOVES. Up a little, X to the right beside the notebook, the bed back, and only there Z down to its switch.
 
-    The plate must be free from X 180 on. A pencil in the holder comes down on the bare plate there."""
+    The plate must be free from X 205 on, and what lies left of that lower than 8 mm. A pencil in the holder comes down on the bare plate there."""
     _check_firmware()
     send("G91", "G1 Z5 F300", "G90", "G28 X", "G28 Y", "G28 Z")
     if not homed():

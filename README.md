@@ -29,9 +29,9 @@ Once, and again whenever the phone or the pencil has moved:
 
 ```sh
 .venv/bin/wm connect                    # opens the port once and keeps it: opening it restarts the board
-.venv/bin/wm home                       # moves. The plate must be free from X 180 on: Z goes down there
+.venv/bin/wm home                       # moves. The plate must be free from X 205 on: Z goes down there
 .venv/bin/wm calibrate-bed              # moves. Photo of the EMPTY plate
-# strap the notebook to the plate's left edge, folded so that only one page lies up
+# lay the notebook with one page up, its fold about 27 mm from the plate's left edge, and strap it down past the springs
 .venv/bin/wm page                       # moves. Says how high the page lies and which rows are free
 .venv/bin/wm set-pen --paper 5.0        # moves. Drop the pencil in until it stands on the paper, tighten it
 .venv/bin/wm test-pen --paper 5.0 --at 60,150 --learn   # a few marks: finds where the tip is and when it touches
