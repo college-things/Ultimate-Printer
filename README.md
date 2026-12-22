@@ -1,9 +1,9 @@
 # Ultimate-Printer
 
-An Anet A8 that became a pen plotter, a phone looking down on its bed, and [Inkwell](PLAN.md) that lays notes out in handwriting: a text file goes in, a sheet written with a real pencil comes out.
+An Anet A8 that became a pen plotter, a phone looking down on its bed, and [Inkwell](PLAN.md) that lays notes out in handwriting: a text file goes in, a notebook page written with a real pencil comes out.
 
 ```
-text ─ Inkwell lays it out ─ strokes traced ─ placed on the sheet the phone sees ─ G-code ─ plotter ─ photo of the result
+text ─ Inkwell writes it on the page the phone sees ─ G-code ─ plotter ─ photo of the result
 ```
 
 It joins three projects: the plotter and its firmware from [Pen-Plotter](https://github.com/deviverr/Pen-Plotter), the stroke pipeline from the Write Machine project, and Inkwell.
@@ -12,46 +12,55 @@ It joins three projects: the plotter and its firmware from [Pen-Plotter](https:/
 
 | Part | State |
 |---|---|
-| Serial link to the plotter | Works on the real board (firmware 1.3.0). |
-| Phone (Pixel 6a over USB) as camera | Works. The bare plate gives the map from photo to millimetres; its four corners agree to within 1 mm. |
-| Finding the sheet | Within 0.6 mm on made-up sheets pasted into real photos of the bed. Not yet tried with real paper. |
-| Text to program, with preview | Works, on plain and on squared sheets (made-up sheets, as above). |
-| Homing and moves with an empty holder | Work on the machine; the bed comes back to within 0.1 mm. |
-| Setting the pencil, writing | Tested against a stand-in for the board. **Nothing has been written on paper yet.** |
-| Firmware 1.5.0 | Compiles. Not flashed. |
+| Firmware 1.6.0 | On the board. Joins moves without stopping, lifts the pen if the computer falls silent, stops at once on `M410`. Checked on the host (`firmware/test/run.sh`) and with an empty holder. |
+| Phone app (`apps/eye-android`) | Works: a full photo in 0.15 s, focus and exposure held over 100 photos, a tap on its screen stops the pen. |
+| iPad app (`apps/eye-ios`) | Installed and answers; its camera has not been seen working yet. |
+| Engine (`writemachine/station.py`) | Tested against a stand-in for the board. |
+| Inkwell's G-code for the page on the bed | Being built, in Inkwell's own repository. |
+| Floating pencil holder (`cad/float_holder.py`) | Measured from photos, laid over a photo of the carriage, on the 3D printer now. |
+| Notebook straps (`cad/parts.py`) | Sliced, not printed. |
+| Writing | **Nothing has been written on paper yet.** |
 
 The plan for joining all of it into one app is in [SYSTEM.md](SYSTEM.md) (in Russian).
 
-## Write a sheet
+## Write a page
+
+Once, and again whenever the phone or the pencil has moved:
 
 ```sh
-.venv/bin/wm connect          # opens the port once and keeps it: opening it restarts the board
-.venv/bin/wm home             # moves. The pencil must be OUT: Z goes down until its sensor answers
-.venv/bin/wm calibrate-bed    # photo of the empty plate, phone at 1x. Again whenever the phone has moved
-# tape a sheet down
-.venv/bin/wm set-pen          # moves. Stands over the sheet at writing height; drop the pencil in until it touches
-.venv/bin/wm lift             # moves. Pen up, bed back under the camera
-.venv/bin/wm note my.txt --out out/note      # lays the text out for this sheet; look at page1.preview.jpg
-.venv/bin/wm go out/note/page1.gcode         # writes, then takes a photo
-.venv/bin/wm stop             # from another window: stops and lifts the pen
+.venv/bin/wm connect                    # opens the port once and keeps it: opening it restarts the board
+.venv/bin/wm home                       # moves. The plate must be free from X 180 on: Z goes down there
+.venv/bin/wm calibrate-bed              # moves. Photo of the EMPTY plate
+# strap the notebook to the plate's left edge, folded so that only one page lies up
+.venv/bin/wm page                       # moves. Says how high the page lies and which rows are free
+.venv/bin/wm set-pen --paper 5.0        # moves. Drop the pencil in until it stands on the paper, tighten it
+.venv/bin/wm test-pen --paper 5.0 --at 60,150 --learn   # a few marks: finds where the tip is and when it touches
 ```
 
-`wm note` needs the sheet on the bed but moves nothing. On squared paper the text sits on the printed grid, on plain paper it follows the sheet's edges. `wm go` refuses to start before homing.
+Then for every page:
+
+```sh
+.venv/bin/wm note my.txt --out out/note      # lays the text out for this very page; look at preview.jpg
+.venv/bin/wm go out/note/job.gcode           # writes, then takes a photo
+.venv/bin/wm stop                            # from another window; or tap the phone's screen
+```
+
+`wm go` checks every line against the machine's travel before anything moves, and refuses to start before homing.
 
 Claude can drive the same machine through the MCP server in this folder (`.mcp.json`).
 
-### Holding the sheet
+### Holding the notebook and the pencil
 
-Tape, for now. The printed corners in `cad/parts.py` are dropped: they left 0.5 mm to the plate's edge and cannot hold a notebook. SYSTEM.md says what replaces them.
+Two TPU straps run from the plate's back edge over the page's margins to its front edge and hook under it. Nothing may stick out at the sides: the Z motors are 3 to 4 mm away.
 
-The pen reaches 188 mm down from the plate's back edge, so the last 25 mm or so of a notebook sheet stay empty; long text goes on to the next page.
+The pencil floats on two thin leaves and is pressed down by coins. Writing goes 2 mm below the point of touch, so a soft or uneven cover makes no difference. `.venv/bin/python cad/float_holder.py` writes the part and checks that it clears the carriage. It prints on its front; the leaves must come out as single walls.
+
+The pen reaches about 209 mm down from the plate's back edge and not the first 18.
 
 ## Two things to know about this plotter
 
-Both are in firmware up to 1.4.0, fixed in `firmware/` as 1.5.0, and worked around here for as long as the old one is on the board.
-
-1. **Never send a bare `G28`.** It ends by moving to 0,0 and then records X as 234; the next move runs the carriage into the frame. `wm home` homes one axis at a time.
-2. **Z moves half as far as told** (400 steps/mm set, 800 real). `z_scale` in `config/old_plotter.json` is 0.5 for the old firmware and must be 1.0 after flashing 1.5.0. The commands compare it with the version the board reports and refuse to move if it does not fit.
+1. **Opening its serial port restarts the board**, and it forgets where it is. `wm connect` holds the port for everyone.
+2. **Never use it with firmware before 1.6.** `G28 X` homed all three axes, so Z went down on whatever lay on the bed. The commands refuse to move with an older version.
 
 Build the firmware with `pio run` in `firmware/`.
 
@@ -60,17 +69,17 @@ Build the firmware with `pio run` in `firmware/`.
 ```sh
 python3 -m venv .venv
 .venv/bin/pip install -e . pytest "manifold3d<4" trimesh matplotlib pyserial mcp
-tools/inkplan/build.sh
 .venv/bin/python -m pytest -q
 ```
 
-`tools/inkplan` is compiled together with Inkwell's sources, so it needs Inkwell at `~/Projects/handwriter_ai` (or `INKWELL_REPO`). Inkwell is private; `tools/inkplan/hook.py`, which quotes a few of its lines, is therefore not in this repository. Inkwell itself is only read, never changed.
+`wm note` calls `inkplot`, a tool built from Inkwell's `plotter` branch (`Scripts/build-inkplot.sh`), expected in `~/Projects/handwriter_ai-plotter`. Inkwell is private and none of it is in this repository. `tools/inkplan` is the older bridge, still used by the pipeline for the rebuilt machine.
 
 ## Layout
 
 ```
-writemachine/   station.py: the desk workflow above; bed.py: plate and sheet from a photo; phone.py; daemon.py: holds the port
+writemachine/   station.py: the desk workflow above; bed.py: plate and sheet from a photo; eyes.py: both cameras; daemon.py: holds the port
                 the rest is the pipeline described in PLAN.md
+apps/           camera apps for the phone and the iPad
 firmware/       SimplePlotter for the MKS Gen v1.4 (its own LICENSE)
 tools/inkplan/  bridge to Inkwell
 config/         machine and pen heights; camera.json and connection.json are made on the spot

@@ -10,3 +10,4 @@ tools/inkplan/hook.py
 firmware/.pio/
 .DS_Store
 .pytest_cache/
+config/pen.json

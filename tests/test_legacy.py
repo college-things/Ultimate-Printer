@@ -54,8 +54,8 @@ def test_stream_sends_in_order_and_keeps_pauses_to_itself(page):
     port, slept = FakePort(), []
     link = legacy.Link(port, sleep=slept.append)
     sent = link.stream(program.lines)
-    assert port.sent == [l for l in program.lines if not l.startswith(";")]
-    assert sent == len(port.sent)
+    assert port.sent == ["M115"] + [l for l in program.lines if not l.startswith(";")]
+    assert sent == len(port.sent) - 1
     assert len(slept) == sum(1 for l in program.lines if l.startswith("; pause")) > 0
 
 
@@ -84,5 +84,33 @@ def test_a_stop_request_lifts_the_pen_and_ends_the_job():
     port = FakePort()
     link = legacy.Link(port, pen_up="G1 Z3.00 F600")
     with pytest.raises(legacy.Stopped):
-        link.stream(["G1 X1.00 Y1.00", "G1 X2.00 Y2.00", "G1 X3.00 Y3.00"], should_stop=lambda: len(port.sent) >= 2)
-    assert port.sent == ["G1 X1.00 Y1.00", "G1 X2.00 Y2.00", "G1 Z3.00 F600"]
+        link.stream(["G1 X1.00 Y1.00", "G1 X2.00 Y2.00", "G1 X3.00 Y3.00"], should_stop=lambda: len(port.sent) >= 3)
+    assert port.sent == ["M115", "G1 X1.00 Y1.00", "G1 X2.00 Y2.00", "G1 Z3.00 F600"]
+
+
+class LookAhead(legacy.SimulatedPort):
+    """Firmware 1.6: `ok` comes only when asked for, so what is on the way at once can be seen."""
+
+    def __init__(self, refuse=()):
+        super().__init__(refuse, version="1.6.0")
+        self.most = 0
+
+    def write(self, data):
+        super().write(data)
+        self.most = max(self.most, sum(1 for line in self.queue if line == b"ok\n"))
+
+
+def test_new_firmware_gets_several_lines_at_once():
+    port = LookAhead()
+    legacy.Link(port, pen_up="G1 Z3.00 F300").stream([f"G1 X{x}.00 Y1.00" for x in range(40)])
+    assert port.most == 6
+    assert port.sent[:2] == ["M115", "M810 Z3.00 S4"] and port.sent[-2:] == ["M400", "M810 S0"]
+
+
+def test_new_firmware_is_stopped_at_once_and_lifts_the_pen():
+    port = LookAhead()
+    link = legacy.Link(port, pen_up="G1 Z3.00 F300")
+    with pytest.raises(legacy.Stopped):
+        link.stream([f"G1 X{x}.00 Y1.00" for x in range(40)], should_stop=lambda: len(port.sent) >= 12)
+    assert port.sent[-3:] == ["M410", "G1 Z3.00 F300", "M810 S0"] and len(port.sent) < 20
+    assert port.queue == []

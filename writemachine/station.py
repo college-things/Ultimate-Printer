@@ -1,11 +1,16 @@
-"""The whole way from a text to a written sheet, on the plotter as it stands with the phone above it.
+"""The whole way from a text to a written notebook page, on the plotter as it stands with the phone above it.
 
-  look      photograph the bed, find the sheet and its printed grid
-  prepare   lay the text out on that very sheet with Inkwell, trace the strokes
-  preview   draw the planned strokes onto the photo, exactly where the pen will go
-  write     send them; photograph the result
+  prepare   photograph the bed; Inkwell finds the page, its height and free rows, and fits the G-code to it
+  write     send the G-code; photograph the result
 
-Nothing here moves the machine except `home`, `set_pen`, `lift_pen` and `write`.
+and what has to be done once: `home`, `calibrate` (empty plate), `set_pen`, then `test_strokes` and `learn_pen`, which
+find where the tip really is and how high the paper lies from a few pencil marks.
+
+Only `home`, `set_pen`, `park`, `photograph`, `test_strokes` and `write` move the machine.
+
+Heights: Z is the holder's. With Z at `z_offset` over the paper the pencil's tip just touches it. The holder floats, so
+writing goes `press_mm` lower and the paper lifts the pencil by as much; a cover that is a millimetre higher or lower
+than thought makes no difference.
 """
 from __future__ import annotations
 
@@ -14,27 +19,60 @@ import re
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import cv2
 import numpy as np
 
-from . import bed, daemon, job, legacy
-from .phone import AdbCamera
-from .plan import PagePlan
-from .profile import Profile
-from .registration import Camera, Mesh, Placement, apply_homography
+from . import bed, daemon, legacy
+from .eyes import EyeError, PixelEye
+from .registration import Camera, apply_homography
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "out"
 CAMERA = ROOT / "config" / "camera.json"
 PLOTTER = ROOT / "config" / "old_plotter.json"
-PROFILE = ROOT / "profiles" / "default.json"
+PEN = ROOT / "config" / "pen.json"
+INKPLOT = Path.home() / "Projects" / "handwriter_ai-plotter" / "build" / "inkplot" / "inkplot"
+
+# Right of a notebook that lies at the plate's left edge: the head hides nothing there, and may go down to the plate.
+PARK_X = 234.0
+PARK_Z = 25.0
+
+
+@dataclass
+class Pen:
+    """The pencil in its floating holder. dx and dy: the tip on the bed, less the position the machine was sent to."""
+    dx: float = -6.9
+    dy: float = 18.5
+    z_offset: float = 3.0
+    press_mm: float = 2.0
+    lift_mm: float = 2.0            # over the point of touch; the holder lets the pencil sink by 0.4 when it lifts
+
+    @classmethod
+    def load(cls) -> "Pen":
+        return cls(**json.loads(PEN.read_text())) if PEN.exists() else cls()
+
+    def save(self) -> None:
+        PEN.write_text(json.dumps(asdict(self), indent=2) + "\n")
+
+    def touch(self, paper_mm: float) -> float:
+        return paper_mm + self.z_offset
+
+    def down(self, paper_mm: float) -> float:
+        return self.touch(paper_mm) - self.press_mm
+
+    def up(self, paper_mm: float) -> float:
+        return self.touch(paper_mm) + self.lift_mm
 
 
 def plotter() -> legacy.OldPlotter:
     return legacy.OldPlotter(**json.loads(PLOTTER.read_text())) if PLOTTER.exists() else legacy.OldPlotter()
+
+
+def eye() -> PixelEye:
+    return PixelEye()
 
 
 def _find_port(port: str) -> str:
@@ -75,181 +113,277 @@ def homed() -> bool:
     return "Homed: X:true Y:true Z:true" in state
 
 
-def home() -> None:
-    """MOVES. The pencil must be out: Z goes down until its sensor answers, wherever the tip is."""
-    _check_scale()
-    send(*legacy.HOME)
-    if not homed():
-        raise legacy.PlotterError("homing failed: see the messages on the plotter")
-    send("G90", plotter().z(10.0))
-
-
-def _check_scale() -> None:
-    """Firmware before 1.5.0 moves Z half as far as told. A z_scale that does not fit the board would press the pen
-    into the bed or leave it in the air."""
+def _check_firmware() -> None:
+    """Before 1.6 `G28 X` homed all the axes, and Z went down on whatever lay on the bed."""
     said = re.search(r"SimplePlotter[^0-9]*(\d+)\.(\d+)", " ".join(send("M115")[0]))
     if said is None:
         raise legacy.PlotterError("the board does not say which firmware it runs")
-    right = 0.5 if (int(said[1]), int(said[2])) < (1, 5) else 1.0
-    if plotter().z_scale != right:
-        raise legacy.PlotterError(f"firmware {said[1]}.{said[2]} needs z_scale {right} in {PLOTTER.name}, it is {plotter().z_scale}")
+    if (int(said[1]), int(said[2])) < (1, 6):
+        raise legacy.PlotterError(f"the board runs firmware {said[1]}.{said[2]}: flash firmware/ (1.6) first")
+
+
+def home() -> None:
+    """MOVES. Up a little, X to the right beside the notebook, the bed back, and only there Z down to its switch.
+
+    The plate must be free from X 180 on. A pencil in the holder comes down on the bare plate there."""
+    _check_firmware()
+    send("G91", "G1 Z5 F300", "G90", "G28 X", "G28 Y", "G28 Z")
+    if not homed():
+        raise legacy.PlotterError("homing failed: see the messages on the plotter")
+    send(f"G1 Z{PARK_Z:.2f} F600", "M400")
 
 
 def _need_home() -> None:
-    _check_scale()
+    _check_firmware()
     if not homed():
-        raise legacy.PlotterError("not homed: take the pencil out and run `wm home`")
+        raise legacy.PlotterError("not homed: run `wm home`")
 
 
-def set_pen(x: float = 124.0, y: float = 95.0) -> None:
-    """MOVES. Brings the empty holder over the sheet at writing height, to drop the pencil in until it touches."""
+def park() -> None:
+    """MOVES. Pen up, out of the camera's way, bed back where the photos are taken."""
     _need_home()
-    p = plotter()
-    send(p.z(10.0), f"G0 X{x:.1f} Y{y:.1f} F3000", p.z(p.pen_down_z))
-
-
-def lift_pen() -> None:
-    """MOVES. Pen up, bed back under the camera."""
-    _need_home()
-    p = plotter()
-    send(p.z(max(p.pen_up_z, 5.0)), "G0 X0 Y0 F3000")
+    send(f"G1 Z{PARK_Z:.2f} F600", f"G0 X{PARK_X:.1f} Y0 F6000", "M400")
 
 
 def photograph(path: str | Path) -> np.ndarray:
-    """One photo of the bed, turned the way a page reads. The bed must be at Y 0."""
+    """MOVES. One photo of the bed with the head out of the way, turned the way a page reads."""
+    park()
+    camera = eye()
+    if not camera.status().get("focus_locked"):
+        camera.lock()                                     # the focus sets the scale: one for all photos
     path = Path(path)
-    AdbCamera().snapshot(path)
+    camera.snapshot(path)
     photo = bed.upright(cv2.imread(str(path)))
     cv2.imwrite(str(path), photo, [cv2.IMWRITE_JPEG_QUALITY, 95])
     return photo
 
 
 def calibrate() -> dict:
-    """The camera's map, from a photo of the empty plate."""
+    """MOVES. The camera's map, from a photo of the empty plate."""
     photo = photograph(OUT / "plate.jpg")
     camera, off = bed.calibrate_from_plate(photo)
     camera.save(CAMERA)
     return {"plate_off_square_mm": round(off, 2), "lens_height_mm": round(camera.height_mm)}
 
 
-@dataclass
-class SheetPlacement:
-    """A sheet with no usable grid: page millimetres run from its own top left corner along its top edge."""
-    corner: np.ndarray
-    angle: float
-    inset: tuple[float, float] = (0.0, 0.0)
-    offset: tuple[float, float] = (0.0, 0.0)
-
-    def machine(self, page_mm: np.ndarray) -> np.ndarray:
-        c, s = np.cos(self.angle), np.sin(self.angle)
-        p = np.asarray(page_mm, float) + np.array(self.inset)
-        return p @ np.array([[c, s], [-s, c]]) + self.corner + np.array(self.offset)
-
-
-@dataclass
-class Sheet:
-    corners: np.ndarray            # machine mm: top left, top right, bottom right, bottom left
-    pages: str                     # what Inkwell lays the text out on: a scanned mesh, or a gallery page
-    mesh: Mesh | None
-
-    def placer(self, plan: PagePlan, camera: Camera, profile: Profile):
-        offset = (profile.offset_x, profile.offset_y)
-        if self.mesh is not None:
-            return Placement(plan, self.mesh, camera, offset=offset)
-        top = self.corners[1] - self.corners[0]
-        return SheetPlacement(self.corners[0], float(np.arctan2(top[1], top[0])), offset=offset)
-
-
-def _grid(photo_path: Path, photo: np.ndarray, camera: Camera, corners: np.ndarray, folder: Path) -> tuple[str, Mesh] | None:
-    """The printed grid on the sheet, if Inkwell finds one whose squares are really 5 mm on the bed."""
-    # Only the part the pen can reach is given to the layout, so long text goes on to a next page in time.
+def reach(pen: Pen) -> dict:
+    """Where the tip can go, in the camera's millimetres."""
     machine = plotter()
-    pixels = apply_homography(np.linalg.inv(camera.to_bed), np.clip(corners, [1, 1], [machine.x_max - 1, machine.y_max - 1]))
-    low = np.maximum(pixels.min(axis=0).astype(int), 0)
-    high = np.minimum(np.ceil(pixels.max(axis=0)).astype(int), [photo.shape[1], photo.shape[0]])
-    crop = ",".join(str(int(v)) for v in (*low, *(high - low)))
-    try:
-        job.run_inkplan("scan", "--photo", str(photo_path), "--crop", crop, "--name", "sheet", "--out", str(folder))
-    except RuntimeError:
-        return None
-    mesh = Mesh.load(folder / "sheet.json")
-    u, v = np.mean(mesh.u_range), np.mean(mesh.v_range)
-    at = camera.machine(mesh.pixels(np.array([[u - 5, v], [u + 5, v], [u, v - 5], [u, v + 5]])))
-    cells = np.linalg.norm(at[1] - at[0]) / 10, np.linalg.norm(at[3] - at[2]) / 10
-    if not all(4.7 < c < 5.3 for c in cells):
-        return None
-    return str(folder / "sheet"), mesh
+    return {"min_x": pen.dx, "max_x": machine.x_max + pen.dx, "min_y": pen.dy, "max_y": machine.y_max + pen.dy}
 
 
-def look(folder: Path, photo_path: Path | None = None, camera: Camera | None = None) -> tuple[Sheet, np.ndarray, Camera]:
-    """Photographs the bed (or reads an upright photo) and finds the sheet on it."""
+def _to_machine(points: np.ndarray, pen: Pen) -> np.ndarray:
+    """Tip positions on the bed to positions for G-code, refused if the machine cannot go there."""
+    at = np.asarray(points, float) - [pen.dx, pen.dy]
+    machine = plotter()
+    if (at < 0).any() or (at > [machine.x_max, machine.y_max]).any():
+        raise legacy.PlotterError("the pen cannot reach that place")
+    return at
+
+
+def set_pen(paper_mm: float, x: float = 100.0, y: float = 100.0) -> float:
+    """MOVES. Brings the empty holder over the paper to the height of touch: drop the pencil in until it stands on the
+    paper, and tighten it."""
+    _need_home()
+    pen = Pen.load()
+    at = _to_machine([[x, y]], pen)[0]
+    z = pen.touch(paper_mm)
+    send(f"G1 Z{PARK_Z:.2f} F600", f"G0 X{at[0]:.1f} Y{at[1]:.1f} F3000", f"G1 Z{z:.2f} F300", "M400")
+    return z
+
+
+# --- a few marks that say where the tip is -----------------------------------------------------------------------------
+
+TICKS = np.arange(2.0, -2.01, -0.5)     # heights over the supposed point of touch, from surely in the air down
+CROSS = 4.0
+
+
+def test_layout(x: float, y: float) -> tuple[np.ndarray, np.ndarray]:
+    """Left ends of the ticks and middles of the crosses, on the bed, from the left end of the first tick."""
+    ticks = np.array([[x + 5.0 * i, y] for i in range(len(TICKS))])
+    crosses = np.array([[x + dx, y + dy] for dx, dy in ((2, 10), (22, 10), (42, 10), (12, 18), (32, 18))], float)
+    return ticks, crosses
+
+
+def test_program(paper_mm: float, x: float, y: float, pen: Pen) -> list[str]:
+    ticks, crosses = test_layout(x, y)
+    up = f"G1 Z{pen.up(paper_mm) + 1:.2f} F600"
+    lines = ["G90", up]
+    for tick, height in zip(ticks, TICKS):
+        (ax, ay), (bx, by) = _to_machine([tick, tick + [3.0, 0]], pen)
+        lines += [f"G0 X{ax:.2f} Y{ay:.2f} F6000", f"G1 Z{pen.touch(paper_mm) + height:.2f} F300", f"G1 X{bx:.2f} Y{by:.2f} F900", up]
+    for middle in crosses:
+        for arm in ([CROSS / 2, 0], [0, CROSS / 2]):
+            (ax, ay), (bx, by) = _to_machine([middle - arm, middle + arm], pen)
+            lines += [f"G0 X{ax:.2f} Y{ay:.2f} F6000", f"G1 Z{pen.down(paper_mm):.2f} F300", f"G1 X{bx:.2f} Y{by:.2f} F900", up]
+    return lines + ["M400"]
+
+
+def _new_marks(before: np.ndarray, after: np.ndarray, camera: Camera, paper_mm: float, x0: float, y0: float,
+               width: float, height: float, scale: float = 12.0) -> np.ndarray:
+    """What was drawn between two photos: darkness gained, as a true-scale picture of one piece of the page."""
+    size = int(width * scale), int(height * scale)
+    corners = np.array([[x0, y0], [x0 + width, y0], [x0 + width, y0 + height], [x0, y0 + height]], float)
+    centre = np.array(camera.centre)
+    on_plate = centre + (corners - centre) / (1 - paper_mm / camera.height_mm)
+    there = apply_homography(np.linalg.inv(camera.to_bed), on_plate).astype(np.float32)
+    flat = cv2.getPerspectiveTransform(there, np.array([[0, 0], [size[0], 0], [size[0], size[1]], [0, size[1]]], np.float32))
+    a, b = (cv2.GaussianBlur(cv2.warpPerspective(cv2.cvtColor(p, cv2.COLOR_BGR2GRAY), flat, size).astype(np.float32), (0, 0), 1.2)
+            for p in (before, after))
+    shift, _ = cv2.phaseCorrelate(a, b)                   # the page or the phone may have moved a hair
+    b = cv2.warpAffine(b, np.float32([[1, 0, -shift[0]], [0, 1, -shift[1]]]), size, borderMode=cv2.BORDER_REPLICATE)
+    light = cv2.GaussianBlur(b, (0, 0), 3 * scale) - cv2.GaussianBlur(a, (0, 0), 3 * scale)
+    return np.clip(a - b + light, 0, None)
+
+
+def read_test(before: np.ndarray, after: np.ndarray, camera: Camera, paper_mm: float, x: float, y: float, pen: Pen) -> dict:
+    """Where the crosses really are and which tick was the first to leave a mark. Returns what to add to the pen."""
+    scale, room = 12.0, 12.0
+    x0, y0 = x - room, y - room
+    marks = _new_marks(before, after, camera, paper_mm, x0, y0, 45 + 2 * room, 20 + 2 * room, scale)
+    ticks, crosses = test_layout(x, y)
+    # The whole pattern of crosses is looked for at once: one cross could be mistaken for a printed line's change.
+    pattern = np.zeros_like(marks)
+    for middle in crosses:
+        for arm in ([CROSS / 2, 0], [0, CROSS / 2]):
+            a, b = ((middle + s * np.array(arm) - [x0, y0]) * scale for s in (-1, 1))
+            cv2.line(pattern, a.round().astype(int).tolist(), b.round().astype(int).tolist(), 1.0, 6, cv2.LINE_AA)
+    part = pattern[int((room + 6) * scale):int((room + 22) * scale), int(room * scale - 6):int((room + 45) * scale + 6)]
+    found = cv2.matchTemplate(marks, part - part.mean(), cv2.TM_CCOEFF_NORMED)
+    _, score, _, place = cv2.minMaxLoc(found)
+    if score < 0.25:
+        raise ValueError(f"the test crosses cannot be made out on the photo (score {score:.2f})")
+    moved = (np.array(place) - [int(room * scale - 6), int((room + 6) * scale)]) / scale
+    ink = []
+    for tick in ticks:
+        a = ((tick + moved - [x0, y0] + [0.5, 0]) * scale).round().astype(int)
+        band = marks[max(a[1] - 5, 0):a[1] + 6, a[0]:a[0] + int(2 * scale)]
+        ink.append(float(np.median(band.max(axis=0))) if band.size else 0.0)
+    full = float(np.median([marks[int((c[1] + moved[1] - y0) * scale) - 5:int((c[1] + moved[1] - y0) * scale) + 6,
+                                  int((c[0] + moved[0] - x0 + 0.6) * scale):int((c[0] + moved[0] - x0 + 1.6) * scale)].max(axis=0).mean() for c in crosses]))
+    wrote = [i for i, value in enumerate(ink) if value > 0.35 * full]
+    # The highest tick that marked is within half a step of the touch.
+    touch = float(TICKS[wrote[0]]) if wrote else None
+    return {"dx": round(float(moved[0]), 2), "dy": round(float(moved[1]), 2), "touch": touch, "score": round(float(score), 2),
+            "ink": [round(v, 1) for v in ink], "cross_ink": round(full, 1)}
+
+
+def learn_pen(result: dict) -> Pen:
+    """Puts what `read_test` found into config/pen.json."""
+    pen = Pen.load()
+    pen.dx, pen.dy = round(pen.dx + result["dx"], 2), round(pen.dy + result["dy"], 2)
+    if result["touch"] is not None:
+        pen.z_offset = round(pen.z_offset + result["touch"], 2)
+    pen.save()
+    return pen
+
+
+# --- a page --------------------------------------------------------------------------------------------------------------
+
+def _inkplot(*arguments: str) -> None:
+    if not INKPLOT.exists():
+        raise RuntimeError(f"Inkwell's plotter tool is not built: run Scripts/build-inkplot.sh in {INKPLOT.parents[2]}")
+    said = subprocess.run([str(INKPLOT), *arguments], capture_output=True, text=True, timeout=180)
+    if said.returncode:
+        raise ValueError((said.stderr or said.stdout).strip().splitlines()[-1] if (said.stderr or said.stdout).strip() else "Inkwell failed")
+
+
+def find_page(folder: Path, photo_path: Path | None = None) -> dict:
+    """MOVES unless a photo is given. The page on the bed: height, shape and free rows."""
     folder.mkdir(parents=True, exist_ok=True)
-    camera = camera or Camera.load(CAMERA)
     if photo_path is None:
         photo_path = folder / "bed.jpg"
-        photo = photograph(photo_path)
-    else:
-        photo = cv2.imread(str(photo_path))
-    corners = bed.find_paper(photo, camera)
-    if corners is None:
-        raise ValueError("no sheet of paper found on the bed")
-    grid = _grid(Path(photo_path), photo, camera, corners, folder)
-    return (Sheet(corners, grid[0], grid[1]) if grid else Sheet(corners, "grid-a", None)), photo, camera
+        photograph(photo_path)
+    _inkplot("page", "--photo", str(photo_path), "--upright", "--camera", str(CAMERA), "--out", str(folder))
+    return json.loads((folder / "page.json").read_text())
 
 
-def preview(photo: np.ndarray, camera: Camera, program_xy: list[np.ndarray], corners: np.ndarray, path: Path) -> None:
-    """The planned strokes drawn onto the photo in blue, the found sheet in green."""
-    to_photo = np.linalg.inv(camera.to_bed)
-    view = photo.copy()
-    cv2.polylines(view, [apply_homography(to_photo, corners).astype(int).reshape(-1, 1, 2)], True, (60, 180, 60), 6, cv2.LINE_AA)
-    for xy in program_xy:
-        cv2.polylines(view, [apply_homography(to_photo, xy).round().astype(int).reshape(-1, 1, 2)], False, (170, 50, 20), 4, cv2.LINE_AA)
-    cv2.imwrite(str(path), view, [cv2.IMWRITE_JPEG_QUALITY, 88])
+def prepare(text_path: Path, folder: Path, hand: str = "", size: float = 1.0, rows: str = "", seed: int = 1,
+            height: float | None = None, photo_path: Path | None = None) -> dict:
+    """MOVES unless a photo is given. Text to checked G-code for the page that is on the bed now, with a preview."""
+    folder.mkdir(parents=True, exist_ok=True)
+    pen, machine = Pen.load(), plotter()
+    if photo_path is None:
+        photo_path = folder / "bed.jpg"
+        photograph(photo_path)
+    settings = folder / "settings.json"
+    settings.write_text(json.dumps({"pen_offset_x": pen.dx, "pen_offset_y": pen.dy, "z_offset": pen.z_offset, "pen_up_mm": pen.lift_mm,
+                                    "pen_down_mm": -pen.press_mm, "travel_feed": machine.travel_feed, "reach": reach(pen)}, indent=2))
+    ask = ["plan", "--photo", str(photo_path), "--upright", "--camera", str(CAMERA), "--settings", str(settings),
+           "--text", str(text_path), "--size", str(size), "--seed", str(seed), "--out", str(folder)]
+    for name, value in (("--hand", hand), ("--rows", rows), ("--height", height)):
+        if value not in ("", None):
+            ask += [name, str(value)]
+    _inkplot(*ask)
+    check(folder / "job.gcode")
+    return json.loads((folder / "report.json").read_text())
 
 
-def prepare(text_path: Path, folder: Path, hand: str = "handwriting", tries: int = 3, size: float = 1.0,
-            photo_path: Path | None = None, camera: Camera | None = None, log=print) -> list[dict]:
-    """Text to one checked program per page, laid out for the sheet that is on the bed now."""
-    profile, machine = Profile.load(PROFILE), plotter()
-    sheet, photo, camera = look(folder, photo_path, camera)
-    width, height = np.linalg.norm(sheet.corners[1] - sheet.corners[0]), np.linalg.norm(sheet.corners[3] - sheet.corners[0])
-    log(f"sheet {width:.0f} x {height:.0f} mm, " + ("printed grid found" if sheet.mesh else "no grid used: plain placement"))
-    unread: list[str] = []
-    if tries > 1:
-        _, unread = job.best_layout(text_path, folder, profile, tries, pages=sheet.pages, hand=hand, size=size, check_words=False)
-    else:
-        job.layout(text_path, folder, pages=sheet.pages, hand=hand, size=size, check_words=False)
-    if unread:
-        log(f"check these words by eye: {', '.join(unread)}")
-    pages = []
-    for plan_path in job.plan_files(folder):
-        plan, strokes, _, report = job.trace(plan_path, profile, folder)
-        placer = sheet.placer(plan, camera, profile)
-        program = legacy.write_page(strokes, placer, machine, profile, title=plan_path.stem)
-        xy = [placer.machine(s.points) for s in strokes]
-        every = np.vstack(xy)
-        outside = cv2.convexHull(sheet.corners.astype(np.float32))
-        margin = min(cv2.pointPolygonTest(outside, (float(x), float(y)), True) for x, y in every[:: max(1, len(every) // 2000)])
-        if margin < 1:
-            raise ValueError(f"{plan_path.stem}: the text would run off the sheet by {-margin:.0f} mm; use less text or a smaller --size")
-        (folder / f"{plan_path.stem}.gcode").write_text(program.text())
-        preview(photo, camera, xy, sheet.corners, folder / f"{plan_path.stem}.preview.jpg")
-        pages.append({"page": plan_path.stem, "strokes": report.strokes, "minutes": round(program.seconds / 60, 1),
-                      "bounds": [round(b, 1) for b in program.bounds], "preview": str(folder / f"{plan_path.stem}.preview.jpg")})
-    return pages
-
-
-def write(gcode_path: Path, progress=None) -> dict:
-    """MOVES, PEN DOWN. Sends one prepared page and waits for it."""
-    _need_home()
+def check(gcode_path: Path) -> list[str]:
+    """The program's lines, refused before anything moves if one of them is out of the machine's travel."""
     machine = plotter()
-    lines = [l for l in gcode_path.read_text().splitlines() if l.strip()]
-    lines += [machine.z(max(machine.pen_up_z, 5.0)), "G0 X0 Y0 F3000"]
-    daemon.ask({"do": "run", "lines": lines, "pen_up": machine.up})
+    lines = [l.split(";")[0].strip() if not l.startswith("; pause") else l.strip() for l in gcode_path.read_text().splitlines()]
+    lines = [l for l in lines if l]
+    for line in lines:
+        if line.startswith(";"):
+            continue
+        if len(line) > 63:
+            raise ValueError(f"line too long for the board: {line}")
+        if not re.match(r"(G0|G1|G90|M400|M204)\b", line):
+            raise ValueError(f"not a line for writing: {line}")
+        for axis, value in re.findall(r"([XYZ])(-?\d+(?:\.\d+)?)", line):
+            if not 0 <= float(value) <= {"X": machine.x_max, "Y": machine.y_max, "Z": 60.0}[axis]:
+                raise ValueError(f"outside the travel: {line}")
+    return lines
+
+
+def _run(lines: list[str], pen_up: str, progress=None, camera: PixelEye | None = None) -> dict:
+    """Sends lines and waits. A tap on the phone's screen stops the pen."""
+    taps = None
+    if camera is not None:
+        try:
+            taps = camera.status().get("stop_pressed")
+        except EyeError:
+            camera = None
+    daemon.ask({"do": "run", "lines": lines, "pen_up": pen_up})
     while True:
-        time.sleep(1)
+        time.sleep(0.5)
         state = daemon.ask({"do": "status"})["job"]
         if progress:
             progress(state)
         if state["state"] != "writing":
             return state
+        if taps is not None:
+            try:
+                if camera.status().get("stop_pressed") != taps:
+                    daemon.ask({"do": "stop"})
+                    taps = None
+            except EyeError:
+                pass                                      # a phone that is asleep must not spoil the page
+
+
+def write(gcode_path: Path, progress=None) -> dict:
+    """MOVES, PEN DOWN. Sends one prepared page and waits for it."""
+    lines = check(gcode_path)
+    _need_home()
+    top = max([float(z) for line in lines for z in re.findall(r"\bZ(\d+(?:\.\d+)?)", line)] or [PARK_Z])
+    lines += [f"G1 Z{PARK_Z:.2f} F600", f"G0 X{PARK_X:.1f} Y0 F6000", "M400"]
+    try:
+        camera = eye()
+    except EyeError:
+        camera = None
+    return _run(lines, f"G1 Z{top + 3:.2f} F600", progress, camera)
+
+
+def test_strokes(folder: Path, paper_mm: float, x: float, y: float) -> dict:
+    """MOVES, PEN DOWN. Draws the test marks with their first tick at x, y on a free piece of the page and reads them."""
+    _need_home()
+    folder.mkdir(parents=True, exist_ok=True)
+    pen, camera = Pen.load(), Camera.load(CAMERA)
+    lines = test_program(paper_mm, x, y, pen)
+    before = photograph(folder / "before.jpg")
+    state = _run(lines, f"G1 Z{pen.up(paper_mm) + 3:.2f} F600", None, eye())
+    if state["state"] != "done":
+        raise legacy.PlotterError(f"the test was not finished: {state.get('error', state['state'])}")
+    after = photograph(folder / "after.jpg")
+    return read_test(before, after, camera, paper_mm, x, y, pen)

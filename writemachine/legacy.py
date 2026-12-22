@@ -4,13 +4,15 @@ No Klipper, no servo, no camera. It is slower and plainer than the rebuilt machi
 end of every segment, and the pen cannot land while moving), but it puts real ink on real paper today, which
 is the first thing worth knowing.
 
-The firmware (github.com/deviverr/Pen-Plotter) takes one line at a time and answers `ok` when the move has
-finished. An `error:` line may come before the `ok`. Lines are at most 64 characters. G4 is not known to it,
+The firmware (github.com/deviverr/Pen-Plotter, from 1.6 in firmware/) answers `ok` to every line: up to 1.5 when the
+move has finished, from 1.6 when it is queued, so several lines are kept on the way and the moves run into each other. An `error:` line may come before the `ok`. Lines are at most 64 characters. G4 is not known to it,
 so pauses are kept here, in the host.
 """
 from __future__ import annotations
 
+import re
 import time
+from collections import deque
 from dataclasses import dataclass
 from typing import Callable, Protocol
 
@@ -115,7 +117,8 @@ class SimulatedPort:
     """Stands in for the plotter: answers `ok` to every line and remembers what it was sent. With it the whole
     chain can be run with nothing plugged in."""
 
-    def __init__(self, refuse: tuple[str, ...] = ()):
+    def __init__(self, refuse: tuple[str, ...] = (), version: str = "1.3.0"):
+        self.version = version
         self.sent: list[str] = []
         self.queue: list[bytes] = []
         self.refuse = refuse
@@ -125,6 +128,8 @@ class SimulatedPort:
         self.sent.append(line)
         if any(line.startswith(r) for r in self.refuse):
             self.queue.append(b"error:3 Target position out of bounds\n")
+        if line == "M115":
+            self.queue.append(f"FIRMWARE_NAME:SimplePlotter FIRMWARE_VERSION:{self.version} PROTOCOL_VERSION:1.0\n".encode())
         if line == "M114":
             self.queue.append(b"X:0.00 Y:0.00 Z:3.00\n")
         self.queue.append(b"ok\n")
@@ -164,33 +169,88 @@ class Link:
                 return replies
             replies.append(text)
 
+    def look_ahead(self) -> bool:
+        """Firmware from 1.6 joins moves at speed and answers `ok` when a move is queued, not when it is over."""
+        said = re.search(r"FIRMWARE_VERSION:(\d+)\.(\d+)", " ".join(self.send("M115")))
+        return bool(said) and (int(said[1]), int(said[2])) >= (1, 6)
+
     def stream(self, lines: list[str], progress: Callable[[int, int], None] | None = None,
                should_stop: Callable[[], bool] | None = None) -> int:
         """Runs a program. On any error, Ctrl-C or a stop request the pen is lifted before the error is passed on.
         Returns lines sent."""
         commands = [l for l in lines if l.strip()]
+        ahead = self.look_ahead()
+        window = 6 if ahead else 1      # lines on the way at once; the board keeps 8, and its input holds 256 characters
+        waiting: deque[str] = deque()
         sent = 0
+
+        def answer() -> None:
+            started = time.monotonic()
+            while True:
+                raw = self.port.readline()
+                text = raw.decode("ascii", errors="replace").strip() if raw else ""
+                if not text:
+                    if time.monotonic() - started > self.reply_timeout:
+                        raise PlotterError(f"no answer to: {waiting[0]}")
+                    if should_stop and should_stop():
+                        raise Stopped(f"stopped after {sent} lines")
+                    continue
+                self.log.append(text)
+                if text == "ok":
+                    waiting.popleft()
+                    return
+                if text.startswith("error:"):
+                    raise PlotterError(f"{waiting[0]} -> {text}")
+
         try:
+            if ahead:                   # should this computer go silent, the board lifts the pen by itself
+                height = re.search(r"Z([\d.]+)", self.pen_up)
+                self.send(f"M810 Z{height[1]} S4")
             for index, line in enumerate(commands):
                 if should_stop and should_stop():
                     raise Stopped(f"stopped after {sent} lines")
                 if line.startswith("; pause"):
+                    while waiting:
+                        answer()
+                    if ahead:
+                        self.send("M400")
                     self.sleep(float(line.split()[2]))
                     continue
                 if line.startswith(";"):
                     continue
-                self.send(line)
+                while len(waiting) >= window:
+                    answer()
+                self.port.write((line + "\n").encode("ascii"))
+                waiting.append(line)
                 sent += 1
                 if progress and index % 50 == 0:
                     progress(index, len(commands))
+            while waiting:
+                answer()
+            if ahead:
+                self.send("M400")
+                self.send("M810 S0")
         except BaseException:
             try:
-                # The firmware finishes the move it is in by itself; all that is left to do is lift the pen.
+                self._break_off(waiting, ahead)
                 self.send(self.pen_up)
+                if ahead:
+                    self.send("M810 S0")
             except Exception:
                 pass
             raise
         return sent
+
+    def _break_off(self, waiting: deque[str], ahead: bool) -> None:
+        """Firmware 1.6 brakes on M410 and forgets what is queued, keeping its position. Older firmware loses its
+        place on M410, so there the move it is in is left to finish."""
+        if ahead:
+            self.port.write(b"M410\n")
+            waiting.append("M410")
+        started = time.monotonic()
+        while waiting and time.monotonic() - started < 10:
+            if self.port.readline().strip() == b"ok":
+                waiting.popleft()
 
 
 def open_port(device: str, baud: int = 115200):

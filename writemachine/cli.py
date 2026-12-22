@@ -171,35 +171,42 @@ def cmd_plot(args) -> int:
 def cmd_station(args) -> int:
     """The plotter on the desk with the phone above it: see station.py."""
     from . import daemon, legacy, station
+    from .phone import PhoneError
     try:
         if args.command == "connect":
             print(station.connect(args.port))
         elif args.command == "home":
-            if not (args.yes or input("Is the pencil out of the holder? Z goes down to its sensor. [yes/no] ").strip().lower() in ("y", "yes")):
+            if not (args.yes or input("Is the plate free from X 180 on? Z goes down there. [yes/no] ").strip().lower() in ("y", "yes")):
                 return 1
             station.home()
             print("homed")
         elif args.command == "set-pen":
-            station.set_pen(*_pair(args.at))
-            print("Drop the pencil in until it touches the paper and tighten it. Then: wm lift")
-        elif args.command == "lift":
-            station.lift_pen()
+            print(f"Z {station.set_pen(args.paper, *_pair(args.at))}: drop the pencil in until it stands on the paper, tighten it. Then: wm park")
+        elif args.command == "park":
+            station.park()
         elif args.command == "calibrate-bed":
             print(json.dumps(station.calibrate()))
+        elif args.command == "page":
+            print(json.dumps(station.find_page(Path(args.out)), indent=2))
+        elif args.command == "test-pen":
+            result = station.test_strokes(Path(args.out), args.paper, *_pair(args.at))
+            print(json.dumps(result))
+            if args.learn:
+                print(station.learn_pen(result))
         elif args.command == "note":
             photo = Path(args.photo) if args.photo else None
-            pages = station.prepare(Path(args.text), Path(args.out), args.hand, args.tries, args.size, photo_path=photo)
-            print(json.dumps(pages, indent=2, ensure_ascii=False))
-            print("Look at the preview, then: wm go " + str(Path(args.out) / f"{pages[0]['page']}.gcode"))
+            report = station.prepare(Path(args.text), Path(args.out), args.hand, args.size, args.rows, args.seed, args.height, photo_path=photo)
+            print(json.dumps(report, indent=2, ensure_ascii=False))
+            print(f"Look at {Path(args.out) / 'preview.jpg'}, then: wm go {Path(args.out) / 'job.gcode'}")
         elif args.command == "go":
-            state = station.write(Path(args.gcode), lambda job: print(f"\r{job['percent']}%", end="", flush=True))
+            state = station.write(Path(args.gcode), lambda job: print(f"\r{job.get('percent', 0)}%", end="", flush=True))
             print(f"\n{state['state']} {state.get('error', '')}")
             if state["state"] != "done":
                 return 1
             station.photograph(Path(args.gcode).with_suffix(".written.jpg"))
         elif args.command == "stop":
             print(json.dumps(daemon.ask({"do": "stop"})))
-    except (legacy.PlotterError, ValueError, RuntimeError) as error:
+    except (legacy.PlotterError, PhoneError, ValueError, RuntimeError) as error:
         print(error, file=sys.stderr)
         return 1
     return 0
@@ -302,15 +309,23 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("connect", help="open the plotter's port and keep it open"); p.add_argument("--port", default="")
     p.set_defaults(run=cmd_station)
-    p = sub.add_parser("home", help="MOVES: home the axes; the pencil must be out"); p.add_argument("--yes", action="store_true")
+    p = sub.add_parser("home", help="MOVES: home the axes, Z beside the notebook"); p.add_argument("--yes", action="store_true")
     p.set_defaults(run=cmd_station)
-    p = sub.add_parser("set-pen", help="MOVES: stand over the paper at writing height, to fit the pencil")
-    p.add_argument("--at", default="124,95"); p.set_defaults(run=cmd_station)
-    p = sub.add_parser("lift", help="MOVES: pen up, bed back under the camera"); p.set_defaults(run=cmd_station)
-    p = sub.add_parser("calibrate-bed", help="camera map from a photo of the empty plate"); p.set_defaults(run=cmd_station)
-    p = sub.add_parser("note", help="text file to a ready program for the sheet that lies on the bed, with a preview")
-    p.add_argument("text"); p.add_argument("--out", default="out/note"); p.add_argument("--hand", default="handwriting")
-    p.add_argument("--tries", type=int, default=3); p.add_argument("--size", type=float, default=1.0)
+    p = sub.add_parser("set-pen", help="MOVES: stand over the paper at the height of touch, to fit the pencil")
+    p.add_argument("--paper", type=float, required=True, help="height of the page above the plate in mm")
+    p.add_argument("--at", default="100,100"); p.set_defaults(run=cmd_station)
+    p = sub.add_parser("park", help="MOVES: pen up, head and bed out of the camera's way"); p.set_defaults(run=cmd_station)
+    p = sub.add_parser("calibrate-bed", help="MOVES: camera map from a photo of the empty plate"); p.set_defaults(run=cmd_station)
+    p = sub.add_parser("page", help="MOVES: find the page on the bed, its height and free rows")
+    p.add_argument("--out", default="out/page"); p.set_defaults(run=cmd_station)
+    p = sub.add_parser("test-pen", help="MOVES, PEN DOWN: a few marks that show where the tip is and when it touches")
+    p.add_argument("--paper", type=float, required=True); p.add_argument("--at", required=True, help="free place on the bed, mm")
+    p.add_argument("--out", default="out/pen"); p.add_argument("--learn", action="store_true", help="keep what was found")
+    p.set_defaults(run=cmd_station)
+    p = sub.add_parser("note", help="MOVES: text file to a ready program for the page that lies on the bed, with a preview")
+    p.add_argument("text"); p.add_argument("--out", default="out/note"); p.add_argument("--hand", default="")
+    p.add_argument("--size", type=float, default=1.0); p.add_argument("--rows", default="", help="such as 4-20")
+    p.add_argument("--seed", type=int, default=1); p.add_argument("--height", type=float, default=None, help="measured height of the page, mm")
     p.add_argument("--photo", default="", help="an upright photo to use in place of the phone"); p.set_defaults(run=cmd_station)
     p = sub.add_parser("go", help="MOVES, PEN DOWN: write one prepared page"); p.add_argument("gcode"); p.set_defaults(run=cmd_station)
     p = sub.add_parser("stop", help="stop writing and lift the pen"); p.set_defaults(run=cmd_station)

@@ -15,20 +15,26 @@ from writemachine.registration import Camera, apply_homography
 class Board(legacy.SimulatedPort):
     """Answers like SimplePlotter: which firmware, and which axes are homed."""
 
-    def __init__(self, version="1.3.0"):
-        super().__init__()
-        self.version, self.homed = version, set()
+    def __init__(self, version="1.6.0"):
+        super().__init__(version=version)
+        self.homed = set()
 
     def write(self, data):
         line = data.decode().strip()
         if line.startswith("G28"):
             self.homed |= set(line[3:].split()) or set("XYZ")
-        if line == "M115":
-            self.queue.append(f"FIRMWARE_NAME:SimplePlotter FIRMWARE_VERSION:{self.version} PROTOCOL_VERSION:1.0\n".encode())
         if line == "M503":
             says = " ".join(f"{a}:{'true' if a in self.homed else 'false'}" for a in "XYZ")
             self.queue.append(f"// Homed: {says}\n".encode())
         super().write(data)
+
+
+class Eye:
+    """A phone that is there but sees nothing."""
+    taps = 0
+
+    def status(self):
+        return {"focus_locked": True, "stop_pressed": Eye.taps}
 
 
 @pytest.fixture
@@ -40,8 +46,10 @@ def board(monkeypatch, tmp_path):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         monkeypatch.setattr(daemon, "SOCKET", path)
         config = tmp_path / "old_plotter.json"
-        config.write_text(json.dumps({"pen_up_z": 1.5, "pen_down_z": 0.25, "z_scale": 0.5}))
+        config.write_text(json.dumps({"z_scale": 1.0}))
         monkeypatch.setattr(station, "PLOTTER", config)
+        monkeypatch.setattr(station, "PEN", tmp_path / "pen.json")
+        monkeypatch.setattr(station, "eye", lambda: Eye())
         yield port
         server.shutdown()
         server.server_close()
@@ -51,33 +59,88 @@ def moves(port):
     return [l for l in port.sent if l.startswith(("G0", "G1", "G28"))]
 
 
-def test_homing_is_one_axis_at_a_time_with_no_move_between(board):
+def test_homing_brings_z_down_beside_the_notebook(board):
     station.home()
-    assert moves(board)[:3] == ["G28 Z", "G28 X", "G28 Y"]
-    assert "G28" not in board.sent                                      # it would run the carriage into the frame
-    assert moves(board)[3] == "G1 Z20.00 F600"                          # 10 mm for real
+    assert moves(board) == ["G1 Z5 F300", "G28 X", "G28 Y", "G28 Z", "G1 Z25.00 F600"]
+    assert board.sent.index("G91") < board.sent.index("G1 Z5 F300") < board.sent.index("G90")
 
 
 def test_nothing_moves_before_homing(board):
-    for act in (station.set_pen, station.lift_pen):
+    for act in (lambda: station.set_pen(5.0), station.park):
         with pytest.raises(legacy.PlotterError, match="not homed"):
             act()
     assert moves(board) == []
 
 
-def test_new_firmware_with_the_old_scale_is_refused(board):
+def test_firmware_that_homes_everything_at_once_is_refused(board):
     board.version = "1.5.0"
-    with pytest.raises(legacy.PlotterError, match="z_scale 1.0"):
+    with pytest.raises(legacy.PlotterError, match="flash firmware"):
         station.home()
     assert moves(board) == []
+
+
+def test_the_pencil_is_set_where_it_will_write(board):
+    station.home()
+    z = station.set_pen(5.0, 100, 100)
+    pen = station.Pen()
+    assert z == 5.0 + pen.z_offset
+    assert board.sent[-3:] == [f"G0 X{100 - pen.dx:.1f} Y{100 - pen.dy:.1f} F3000", f"G1 Z{z:.2f} F300", "M400"]
+    assert pen.down(5.0) < z < pen.up(5.0)
+    with pytest.raises(legacy.PlotterError, match="cannot reach"):
+        station.set_pen(5.0, 100, 10)                                   # behind the pencil's reach
+
+
+PAGE = "; page\nG90\nG1 Z10.00 F600\nG0 X50.00 Y50.00 F6000\nG1 Z6.00 F600\nG1 X60.00 Y50.00 F1800\n; pause 0.01\nG1 Z10.00 F600\nM400\n"
 
 
 def test_a_page_is_written_through_the_daemon(board, tmp_path):
     station.home()
     program = tmp_path / "page.gcode"
-    program.write_text("; page\nG90\nG1 Z3.00 F600\nG0 X50.00 Y50.00 F6000\nG1 Z0.50 F600\nG1 X60.00 Y50.00 F1800\nG1 Z3.00 F600\n")
+    program.write_text(PAGE)
     assert station.write(program)["state"] == "done"
-    assert board.sent[-1] == "G0 X0 Y0 F3000" and board.sent[-2] == "G1 Z10.00 F600"
+    assert "G1 X60.00 Y50.00 F1800" in board.sent
+    assert moves(board)[-2:] == ["G1 Z25.00 F600", "G0 X234.0 Y0 F6000"] and board.sent[-1] in ("M400", "M810 S0")
+
+
+@pytest.mark.parametrize("line", ["G1 X240 Y5 F900", "G1 X5 Y-1 F900", "G28", "M500", "G1 X1.0 Y1.0 F1800" + "0" * 60])
+def test_a_program_with_a_wrong_line_does_not_start(board, tmp_path, line):
+    station.home()
+    before = len(board.sent)
+    program = tmp_path / "page.gcode"
+    program.write_text(PAGE + line + "\n")
+    with pytest.raises(ValueError):
+        station.write(program)
+    assert len(board.sent) == before
+
+
+def test_inkwell_is_told_where_the_tip_is(board, tmp_path, monkeypatch):
+    tool = tmp_path / "inkplot"
+    tool.write_text("#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = --out ] && out=$2; [ \"$1\" = --text ] && text=$2; shift; done\n"
+                    "grep -q fail \"$text\" && { echo 'No page was found.' >&2; exit 3; }\n"
+                    f"printf '{PAGE.replace(chr(10), chr(92) + 'n')}' > $out/job.gcode; echo '{{\"strokes\": 1}}' > $out/report.json\n")
+    tool.chmod(0o755)
+    monkeypatch.setattr(station, "INKPLOT", tool)
+    text = tmp_path / "text.txt"
+    text.write_text("hello")
+    assert station.prepare(text, tmp_path / "job", photo_path=tmp_path / "bed.jpg") == {"strokes": 1}
+    told = json.loads((tmp_path / "job" / "settings.json").read_text())
+    pen = station.Pen()
+    assert told["pen_offset_x"] == pen.dx and told["pen_down_mm"] == -pen.press_mm and told["reach"]["min_y"] == pen.dy
+    text.write_text("fail")
+    with pytest.raises(ValueError, match="No page was found"):
+        station.prepare(text, tmp_path / "job", photo_path=tmp_path / "bed.jpg")
+    assert moves(board) == []
+
+
+def test_a_tap_on_the_phone_stops_the_pen(board, tmp_path, monkeypatch):
+    station.home()
+    program = tmp_path / "page.gcode"
+    program.write_text(PAGE.replace("; pause 0.01", "; pause 1.5\n" + "G1 X61.00 Y50.00 F1800\n; pause 1.5\n" * 3))
+    asked = iter(range(100))
+    monkeypatch.setattr(Eye, "status",
+                        lambda self: {"focus_locked": True, "stop_pressed": int(next(asked) > 1)}, raising=False)
+    assert station.write(program)["state"] == "stopped"
+    assert moves(board)[-1] == "G1 Z13.00 F600"
 
 
 def test_an_error_lifts_the_pen(board):
@@ -85,7 +148,7 @@ def test_an_error_lifts_the_pen(board):
     link = daemon.DaemonLink("G1 Z3.00 F600", sleep=lambda s: None)
     with pytest.raises(legacy.PlotterError, match="out of bounds"):
         link.stream(["G1 Z0.50 F600", "G1 X999 Y1", "G1 X1 Y1"])
-    assert board.sent[-1] == "G1 Z3.00 F600" and "G1 X1 Y1" not in board.sent
+    assert moves(board)[-1] == "G1 Z3.00 F600"
 
 
 # A plate seen from above by a slightly turned camera, 6 px per mm, at a known place.
@@ -118,8 +181,35 @@ def test_an_empty_plate_is_not_a_sheet():
     assert bed.find_paper(plate_photo(), CAMERA) is None
 
 
-def test_text_runs_along_the_top_of_a_turned_sheet():
-    a = np.radians(2)
-    place = station.SheetPlacement(np.array([40.0, 12.0]), a)
-    np.testing.assert_allclose(place.machine(np.array([[0, 0], [100, 0], [0, 100]])),
-                               [[40, 12], [40 + 100 * np.cos(a), 12 + 100 * np.sin(a)], [40 - 100 * np.sin(a), 12 + 100 * np.cos(a)]])
+def test_the_test_marks_say_where_the_tip_is_and_when_it_touches():
+    # The page is squared, 5 mm up; the tip is really 1.4, -0.9 mm from where it is thought to be and touches 0.6 lower.
+    paper, off, touch = 5.0, np.array([1.4, -0.9]), -0.6
+    pen, scale, rng = station.Pen(), 6, np.random.default_rng(5)
+    before = np.full((1700, 1650, 3), 225, np.uint8)
+    to_photo = np.linalg.inv(TO_BED)
+
+    def draw(photo, a, b, colour, width):
+        centre = np.array(CAMERA.centre)
+        ends = apply_homography(to_photo, centre + (np.array([a, b], float) - centre) / (1 - paper / CAMERA.height_mm))
+        cv2.line(photo, *[(e * 16).round().astype(int).tolist() for e in ends], colour, width, cv2.LINE_AA, 4)
+
+    for k in range(0, 200, 5):
+        draw(before, (20 + k, 20), (20 + k, 210), (205, 180, 170), 1)
+        draw(before, (20, 20 + k), (210, 20 + k), (205, 180, 170), 1)
+    after = before.copy()
+    at, down = None, False
+    for line in station.test_program(paper, 60.0, 90.0, pen):
+        words = {w[0]: float(w[1:]) for w in line.split() if w[0] in "XYZ"}
+        if "Z" in words:
+            down = words["Z"] <= pen.touch(paper) + touch + 1e-6
+        if "X" in words:
+            to = np.array([words["X"] + pen.dx, words["Y"] + pen.dy]) + off
+            if down and at is not None:
+                draw(after, at, to, (110, 110, 110), 3)
+            at = to
+    before, after = (np.clip(p + rng.normal(0, 3, p.shape), 0, 255).astype(np.uint8) for p in (before, after))
+    found = station.read_test(before, after, CAMERA, paper, 60.0, 90.0, pen)
+    assert abs(found["dx"] - off[0]) < 0.12 and abs(found["dy"] - off[1]) < 0.12
+    assert found["touch"] == -1.0                                       # the first tick at or below the real touch
+    with pytest.raises(ValueError, match="cannot be made out"):
+        station.read_test(before, np.roll(before, 0), CAMERA, paper, 60.0, 90.0, pen)

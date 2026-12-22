@@ -34,7 +34,7 @@ def test_moves_stay_inside_the_travel(simulated):
     with pytest.raises(ToolError, match="outside the travel"):
         simulated.move_to(500, 10)
     simulated.move_to(100, 50)
-    assert simulated.S.sim_port.sent[-2:] == ["G1 Z3.00 F600", "G0 X100.00 Y50.00 F6000"]      # pen lifted before it travels
+    assert simulated.S.sim_port.sent[-2:] == [simulated._old_plotter().up, "G0 X100.00 Y50.00 F6000"]      # pen lifted before it travels
 
 
 def test_unknown_job_and_wrong_machine_are_refused_with_a_reason(simulated):
