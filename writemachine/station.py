@@ -288,13 +288,21 @@ def _inkplot(*arguments: str) -> None:
         raise ValueError((said.stderr or said.stdout).strip().splitlines()[-1] if (said.stderr or said.stdout).strip() else "Inkwell failed")
 
 
+def _settings(folder: Path) -> Path:
+    """What Inkwell has to know about the pen and the machine."""
+    pen, machine, path = Pen.load(), plotter(), folder / "settings.json"
+    path.write_text(json.dumps({"pen_offset_x": pen.dx, "pen_offset_y": pen.dy, "z_offset": pen.z_offset, "pen_up_mm": pen.lift_mm,
+                                "pen_down_mm": -pen.press_mm, "travel_feed": machine.travel_feed, "reach": reach(pen)}, indent=2))
+    return path
+
+
 def find_page(folder: Path, photo_path: Path | None = None) -> dict:
     """MOVES unless a photo is given. The page on the bed: height, shape and free rows."""
     folder.mkdir(parents=True, exist_ok=True)
     if photo_path is None:
         photo_path = folder / "bed.jpg"
         photograph(photo_path)
-    _inkplot("page", "--photo", str(photo_path), "--upright", "--camera", str(CAMERA), "--out", str(folder))
+    _inkplot("page", "--photo", str(photo_path), "--upright", "--camera", str(CAMERA), "--settings", str(_settings(folder)), "--out", str(folder))
     return json.loads((folder / "page.json").read_text())
 
 
@@ -302,14 +310,10 @@ def prepare(text_path: Path, folder: Path, hand: str = "", size: float = 1.0, ro
             height: float | None = None, photo_path: Path | None = None) -> dict:
     """MOVES unless a photo is given. Text to checked G-code for the page that is on the bed now, with a preview."""
     folder.mkdir(parents=True, exist_ok=True)
-    pen, machine = Pen.load(), plotter()
     if photo_path is None:
         photo_path = folder / "bed.jpg"
         photograph(photo_path)
-    settings = folder / "settings.json"
-    settings.write_text(json.dumps({"pen_offset_x": pen.dx, "pen_offset_y": pen.dy, "z_offset": pen.z_offset, "pen_up_mm": pen.lift_mm,
-                                    "pen_down_mm": -pen.press_mm, "travel_feed": machine.travel_feed, "reach": reach(pen)}, indent=2))
-    ask = ["plan", "--photo", str(photo_path), "--upright", "--camera", str(CAMERA), "--settings", str(settings),
+    ask = ["plan", "--photo", str(photo_path), "--upright", "--camera", str(CAMERA), "--settings", str(_settings(folder)),
            "--text", str(text_path), "--size", str(size), "--seed", str(seed), "--out", str(folder)]
     for name, value in (("--hand", hand), ("--rows", rows), ("--height", height)):
         if value not in ("", None):

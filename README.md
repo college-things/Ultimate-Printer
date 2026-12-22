@@ -14,9 +14,10 @@ It joins three projects: the plotter and its firmware from [Pen-Plotter](https:/
 |---|---|
 | Firmware 1.6.0 | On the board. Joins moves without stopping, lifts the pen if the computer falls silent, stops at once on `M410`. Checked on the host (`firmware/test/run.sh`) and with an empty holder. |
 | Phone app (`apps/eye-android`) | Works: a full photo in 0.15 s, focus and exposure held over 100 photos, a tap on its screen stops the pen. |
-| iPad app (`apps/eye-ios`) | Installed and answers; its camera has not been seen working yet. |
-| Engine (`writemachine/station.py`) | Tested against a stand-in for the board. |
-| Inkwell's G-code for the page on the bed | Being built, in Inkwell's own repository. |
+| iPad app (`apps/eye-ios`) | Works: a full photo in about a second, a side view of the machine. |
+| Mac window (`apps/mac`) | Builds, starts the engine and reaches the plotter and the phone. Its buttons have not been tried yet. |
+| Engine (`writemachine/station.py`) | Tested against a stand-in for the board, and with Inkwell on a real photo. |
+| Inkwell's G-code for the page on the bed | Works on photos from the phone: finds the page, its height (to about 1 mm) and its free rows, and writes a checked program in about 3 s. Squared paper only. |
 | Floating pencil holder (`cad/float_holder.py`) | Measured from photos, laid over a photo of the carriage, on the 3D printer now. |
 | Notebook straps (`cad/parts.py`) | Sliced, not printed. |
 | Writing | **Nothing has been written on paper yet.** |
