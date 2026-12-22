@@ -46,17 +46,26 @@ def rod_clamp(axis_height: float = 14.0) -> Manifold:
     return part
 
 
-def sheet_corner(leg: float = 16.0, flange: float = 7.0, wing: float = 22.0) -> Manifold:
-    """Holds one corner of a loose sheet on the old plotter's bare plate, as a photo corner holds a photo. Four alike,
-    stuck down with thin double-sided tape around the sheet itself, so any sheet size works. Modelled as printed,
-    upside down: the lip lies on the printer, the ledge for the tape is on top. The sheet's corner is at 0,0.
+def notebook_strap(plate: float = 220.0, plate_thickness: float = 3.0, width: float = 8.0, thickness: float = 1.2, stretch: float = 0.03) -> Manifold:
+    """A TPU band that holds a notebook on the old plotter's plate: hooked on the back edge, pulled over the page's
+    margin, hooked on the front edge. Two are used, one by the fold and one on the outer margin; any thickness fits.
 
-    It stands 1.2 mm high and does not reach past the plate's edge: the Z motors stand a few millimetres from it.
-    A 205 mm sheet with two flanges is 219 mm, just inside the 220 mm plate."""
-    lip = CrossSection([[(-flange, -flange), (wing, -flange), (wing, 0), (leg, 0), (0, leg), (0, wing), (-flange, wing)]])
-    ledge = CrossSection([[(-flange, -flange), (wing, -flange), (wing, 0), (0, 0), (0, wing), (-flange, wing)]])
-    ledge -= CrossSection.circle(1.2)                                         # the sheet's tip never folds against a wall
-    return lip.extrude(0.8) + ledge.extrude(0.5).translate([0, 0, 0.7])       # 0.4 mm of room under the lip
+    They run front to back because beside the plate there are only 3 to 4 mm to the Z motors. The band is printed on
+    its edge, so its layers run the whole length. It is shorter than the plate by `stretch`, which is about 10 N."""
+    long = plate * (1 - stretch)
+    wall, lip, under = 2.2, 4.5, 2.6
+    top, low = thickness, -plate_thickness - 0.3
+    band = CrossSection([[(-wall, 0), (long + wall, 0), (long + wall, top), (-wall, top)]])
+    for edge, out in ((0.0, -1), (long, 1)):
+        side = sorted((edge, edge + out * wall))
+        foot = sorted((edge + out * wall, edge - out * lip))
+        band += CrossSection([[(side[0], low - under), (side[1], low - under), (side[1], top), (side[0], top)]])
+        # The lip leans a little towards the plate: under tension it opens, and then it lies flat.
+        a, b = (foot[0], foot[1]) if out < 0 else (foot[1], foot[0])
+        hook = [(a, low - under), (b, low - under + 0.8), (b, low + 0.5), (edge, low), (a, low)]
+        band += CrossSection([hook if out < 0 else hook[::-1]])
+    band += CrossSection([[(long, low - under), (long + 14, low - under - 2), (long + 14, low - under), (long + wall, low + 1.5), (long, low + 1.5)]])   # a tab to pull
+    return band.extrude(width)
 
 
 def rod_socket(through: bool = False) -> Manifold:
@@ -216,7 +225,7 @@ def head_adapter(width: float = 106.0, height: float = 52.0) -> Manifold:
 # name: (how many, the solid, which model axis points up on the printer, what it is for)
 def catalogue() -> dict[str, tuple[int, Manifold, str, str]]:
     return {
-        "sheet_corner": (4, sheet_corner(), "z", "holds a loose sheet on the old plotter's bare plate, double-sided tape"),
+        "notebook_strap": (2, notebook_strap(), "z", "TPU: holds a notebook on the old plotter's plate, over its margins"),
         "rod_clamp": (4, rod_clamp(), "y", "Y rods on the front and back cross members"),
         "rod_socket_low": (2, rod_socket(False), "z", "foot of each Z rod, on the middle cross member"),
         "rod_socket_top": (2, rod_socket(True), "z", "top of each Z rod, under the top beam"),

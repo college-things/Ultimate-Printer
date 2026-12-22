@@ -50,15 +50,20 @@ def fits_printer(part: Manifold, bed=K1_BED) -> bool:
     return all(a <= b for a, b in zip(sorted(size(part)), sorted(bed)))
 
 
+# The named axis ends up pointing up; "-y" stands a part on its front. All are turns: swapping two axes would give the
+# part's mirror image, which prints without a word of complaint.
+TURNS = {"z": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "y": [[1, 0, 0], [0, 0, -1], [0, 1, 0]],
+         "-y": [[1, 0, 0], [0, 0, 1], [0, -1, 0]], "x": [[0, 0, -1], [0, 1, 0], [1, 0, 0]]}
+
+
 def save_stl(part: Manifold, path: Path, lay_on: str = "z") -> Path:
     """Writes an STL. `lay_on` names the model axis that should point up on the printer."""
     import trimesh
     mesh = part.to_mesh()
     solid = trimesh.Trimesh(vertices=np.array(mesh.vert_properties[:, :3]), faces=np.array(mesh.tri_verts))
-    if lay_on == "y":
-        solid.apply_transform(np.array([[1, 0, 0, 0], [0, 0, 1, 0], [0, 1, 0, 0], [0, 0, 0, 1.0]]))
-    elif lay_on == "x":
-        solid.apply_transform(np.array([[0, 0, 1, 0], [0, 1, 0, 0], [1, 0, 0, 0], [0, 0, 0, 1.0]]))
+    turn = np.eye(4)
+    turn[:3, :3] = TURNS[lay_on]
+    solid.apply_transform(turn)
     solid.apply_translation(-solid.bounds[0])
     solid.fix_normals()
     path.parent.mkdir(parents=True, exist_ok=True)

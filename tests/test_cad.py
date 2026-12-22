@@ -1,7 +1,8 @@
 import sys
+import numpy as np
+import pytest
 from pathlib import Path
 
-import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "cad"))
 pen_head = pytest.importorskip("pen_head")
@@ -69,11 +70,30 @@ def test_software_defaults_match_the_machine_model():
     assert n.top_y <= Limits().y_max
 
 
-def test_sheet_corners_hold_a_notebook_sheet_inside_the_plate():
+def test_notebook_strap_hooks_on_the_plate_and_lies_low():
     import parts
     from common import box, size
-    corner = parts.sheet_corner()
-    assert size(corner)[2] < 1.5                                             # the pencil holder passes over it
-    assert (corner ^ box(0, 40, 0, 40, 0.81, 5)).volume() < 1e-6             # nothing where the sheet lies
-    assert (corner ^ box(0, 40, 0, 40, 0, 0.8)).volume() > 50                # and a lip over it
-    assert 205 + 2 * -corner.bounding_box()[0] < 220
+    strap, plate = parts.notebook_strap(), 220.0
+    relaxed = plate * 0.97
+    # Outline is in X and Y, the width in Z. Nothing where the plate (3 mm) and the paper are:
+    assert (strap ^ box(4.6, relaxed - 4.6, -3.0, -0.01, -1, 9)).volume() < 1e-6
+    # but something under the plate at both ends, and only 1.2 mm above the paper for the pencil to pass over.
+    for x0, x1 in ((0.1, 4.4), (relaxed - 4.4, relaxed - 0.1)):
+        assert (strap ^ box(x0, x1, -7, -3.0, 0, 8)).volume() > 20
+    assert strap.bounding_box()[4] <= 1.21
+    assert size(strap)[0] < 311 - 60                                         # printed across the K1's bed
+
+
+def test_floating_holder_moves_freely_and_fits_the_carriage():
+    import float_holder
+    p = float_holder.FloatHolder()
+    assert float_holder.check(float_holder.build(p), p) == []
+    assert p.stiffness() < 0.3 and p.strain() < 0.006                        # the coins press, not the leaves
+
+
+def test_parts_are_turned_for_printing_not_mirrored():
+    from common import TURNS
+    for axis, turn in TURNS.items():
+        assert np.linalg.det(np.array(turn, float)) == pytest.approx(1), axis
+        up = np.array(turn, float) @ np.eye(3)["xyz".index(axis[-1])]
+        np.testing.assert_allclose(up, [0, 0, -1 if axis[0] == "-" else 1])

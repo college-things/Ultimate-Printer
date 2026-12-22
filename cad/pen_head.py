@@ -155,7 +155,7 @@ def export(parts: dict[str, Manifold], folder: Path) -> Path:
     mesh = whole.to_mesh()
     solid = trimesh.Trimesh(vertices=mesh.vert_properties[:, :3], faces=mesh.tri_verts)
     # Lay it on its back for printing: the model's Y becomes the printer's Z.
-    solid.apply_transform(np.array([[1, 0, 0, 0], [0, 0, 1, 0], [0, 1, 0, 0], [0, 0, 0, 1.0]]))
+    solid.apply_transform(np.array([[1, 0, 0, 0], [0, 0, -1, 0], [0, 1, 0, 0], [0, 0, 0, 1.0]]))
     solid.fix_normals()
     path = folder / "pen_head.stl"
     solid.export(path)
