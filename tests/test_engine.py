@@ -1,0 +1,102 @@
+"""The engine between the window and the machine: what it refuses, what it reports. Nothing is plugged in."""
+import json
+import threading
+import time
+import urllib.error
+import urllib.request
+
+import cv2
+import numpy as np
+import pytest
+
+from test_station import CAMERA, PAGE, board, moves, plate_photo  # noqa: F401
+from writemachine import engine, station
+
+
+@pytest.fixture
+def desk(board, tmp_path, monkeypatch):  # noqa: F811
+    page = np.array([[20, 12], [187, 12], [187, 215], [20, 215]], float)
+    photo = plate_photo(page)
+    monkeypatch.setattr(station, "CAMERA", tmp_path / "camera.json")
+    CAMERA.save(tmp_path / "camera.json")
+
+    def photograph(path):
+        station.park()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        cv2.imwrite(str(path), photo)
+        return photo
+
+    def inkplot(*ask):
+        out = tmp_path / "job"
+        (out / "page.json").write_text('{"height_mm": 5}')
+        (out / "job.gcode").write_text(PAGE)
+        (out / "report.json").write_text('{"strokes": 1}')
+
+    monkeypatch.setattr(station, "photograph", photograph)
+    monkeypatch.setattr(station, "_inkplot", inkplot)
+    e = engine.Engine(tmp_path / "job")
+    e.look()
+    server = engine.serve(e, 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    e.url, e.photo = f"http://127.0.0.1:{server.server_port}", photo
+    yield e
+    server.shutdown()
+    server.server_close()
+
+
+def do(e, **ask):
+    request = urllib.request.Request(e.url + "/do", json.dumps(ask).encode())
+    urllib.request.urlopen(request, timeout=5).read()
+    for _ in range(200):
+        state = json.loads(urllib.request.urlopen(e.url + "/state", timeout=5).read())
+        if state["stage"] != ask["action"]:
+            return state
+        time.sleep(0.05)
+    raise AssertionError("still running")
+
+
+def test_from_connected_to_written(desk, board):  # noqa: F811
+    assert desk.stage() == "not_homed"
+    assert do(desk, action="home", clear=True)["stage"] == "homed"
+    assert do(desk, action="find")["page"] == {"height_mm": 5}
+    assert do(desk, action="plan", text="hello")["stage"] == "planned"
+    state = do(desk, action="write")
+    assert state["error"] == "" and state["job"]["state"] == "done"
+    assert "written" in state["pictures"] and state["stage"] == "page"
+    assert "G1 X60.00 Y50.00 F1800" in board.sent
+
+
+def test_nothing_is_written_without_a_plan_or_twice(desk, board):  # noqa: F811
+    do(desk, action="home", clear=True)
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        do(desk, action="write")
+    assert refused.value.code == 409 and "lay the text out" in refused.value.read().decode()
+
+
+def test_home_needs_a_word_that_the_plate_is_free(desk, board):  # noqa: F811
+    assert "free" in do(desk, action="home")["error"]
+    assert moves(board) == []
+
+
+def test_a_notebook_that_moved_is_not_written_on(desk, board):  # noqa: F811
+    do(desk, action="home", clear=True)
+    do(desk, action="plan", text="hello")
+    desk.photo[:] = np.roll(desk.photo, 9, axis=1)                      # 1.5 mm
+    state = do(desk, action="write")
+    assert "has moved" in state["error"]
+    assert "G1 X60.00 Y50.00 F1800" not in board.sent
+
+
+def test_sleeping_motors_mean_home_is_lost(desk, board):  # noqa: F811
+    do(desk, action="home", clear=True)
+    board.queue.append(b"// Steppers auto-disabled due to idle timeout.\n")
+    desk.look()
+    assert desk.stage() == "not_homed"
+    assert do(desk, action="home", clear=True)["stage"] == "homed"
+
+
+def test_web_pages_are_turned_away(desk):
+    request = urllib.request.Request(desk.url + "/do", b'{"action": "home", "clear": true}', {"Origin": "https://example.com"})
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        urllib.request.urlopen(request, timeout=5)
+    assert refused.value.code == 403

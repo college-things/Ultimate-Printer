@@ -1,0 +1,223 @@
+import SwiftUI
+
+@main
+struct UltimatePrinterApp: App {
+    @State private var engine = Engine()
+
+    var body: some Scene {
+        Window("Ultimate Printer", id: "main") {
+            Desk(engine: engine)
+                .frame(minWidth: 900, minHeight: 620)
+                .task { await engine.run() }
+                .task { await engine.runLive() }
+        }
+        .defaultSize(width: 1120, height: 780)
+    }
+}
+
+struct Desk: View {
+    let engine: Engine
+    @AppStorage("text") private var text = ""
+    @AppStorage("size") private var size = 1.0
+    @State private var shown = "live"
+    @State private var question: Question?
+    @State private var seed = 1
+
+    /// Things only a person at the machine can answer before it moves.
+    enum Question: String, Identifiable {
+        case home, calibrate, pencil, marks
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .home: "Справа от тетради свободно?"
+            case .calibrate: "Стол пустой?"
+            case .pencil: "Держатель пустой?"
+            case .marks: "Место для пробы свободно?"
+            }
+        }
+        var detail: String {
+            switch self {
+            case .home: "Головка уйдёт вправо и опустится до самого стола. Последние 5 см справа должны быть пустыми, тетрадь не свисает."
+            case .calibrate: "Телефон снимет голый стол и запомнит масштаб. Убери тетрадь и ремни."
+            case .pencil: "Головка встанет над страницей на высоте касания. Вставь карандаш до бумаги и зажми винтами."
+            case .marks: "Карандаш поставит 9 чёрточек и 5 крестиков в середине нижней части страницы, 5 × 2 см."
+            }
+        }
+        var button: String { self == .calibrate ? "Да, снимай" : "Да, поехали" }
+    }
+
+    private var state: EngineState? { engine.state }
+    private var stage: String { state?.stage ?? "starting" }
+
+    var body: some View {
+        HSplitView {
+            controls.frame(minWidth: 320, idealWidth: 360, maxWidth: 440)
+            pictures.frame(minWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .onChange(of: stage) { _, new in
+            if new == "planned" { shown = "preview" } else if new == "write" || new == "disconnected" { shown = "live" }
+        }
+        .onChange(of: state?.pictures["written"]) { old, new in if old != nil || stage == "write", new != nil { shown = "written" } }
+        .onChange(of: shown, initial: true) { _, new in engine.watchingLive = new == "live" }
+        .confirmationDialog(question?.title ?? "", isPresented: Binding(get: { question != nil }, set: { if !$0 { question = nil } }), presenting: question) { asked in
+            Button(asked.button) { answer(asked) }
+            Button("Нет", role: .cancel) {}
+        } message: { Text($0.detail) }
+    }
+
+    // MARK: Left
+
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 8) {
+                Light(on: state?.plotter.connected == true, warn: state?.plotter.homed == false, name: "Плоттер",
+                      note: state?.plotter.connected != true ? "не подключён" : state?.plotter.homed == true ? "готов" : "не знает, где дом")
+                Light(on: state?.phone.connected == true, warn: state?.phone.trouble != nil, name: "Телефон",
+                      note: state?.phone.connected == true ? "видит стол" + (state?.phone.battery.map { ", заряд \($0) %" } ?? "") : state?.phone.trouble ?? "нет связи")
+                Light(on: state?.page != nil || state?.report != nil, warn: false, name: "Тетрадь", note: pageNote)
+            }
+            Divider()
+            TextEditor(text: $text)
+                .font(.body)
+                .scrollContentBackground(.hidden)
+                .padding(8)
+                .background(.background.secondary, in: .rect(cornerRadius: 8))
+                .overlay(alignment: .topLeading) {
+                    if text.isEmpty { Text("Вставь текст конспекта").foregroundStyle(.tertiary).padding(.horizontal, 13).padding(.vertical, 8).allowsHitTesting(false) }
+                }
+                .disabled(stage == "write")
+            HStack {
+                Text("Размер")
+                Slider(value: $size, in: 0.8...1.4, step: 0.05)
+                Text(size, format: .percent.precision(.fractionLength(0))).monospacedDigit().frame(width: 46, alignment: .trailing)
+            }
+            if let message { Text(message).font(.callout).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+            main
+            Menu("Настройка") {
+                Button("Искать дом") { question = .home }.disabled(engine.busy || state?.plotter.connected != true)
+                Button("Снять пустой стол") { question = .calibrate }.disabled(!ready)
+                Button("Найти страницу") { engine.act("find") }.disabled(!ready)
+                Divider()
+                Button("Вставить карандаш") { question = .pencil }.disabled(!ready || paper == nil)
+                Button("Пробные штрихи") { question = .marks }.disabled(!ready || paper == nil)
+                Button("Отъехать") { engine.act("park") }.disabled(!ready)
+            }
+            .menuStyle(.borderlessButton).fixedSize()
+        }
+        .padding(18)
+    }
+
+    @ViewBuilder private var main: some View {
+        switch stage {
+        case "starting": Working("Запускаю движок")
+        case "disconnected": Big("Подключить плоттер") { engine.act("connect") }
+        case "not_homed": Big("Искать дом") { question = .home }
+        case "homed", "page":
+            if state?.calibrated == false { Big("Снять пустой стол") { question = .calibrate } } else {
+                Big("Разложить на странице") { plan() }.disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        case "planned":
+            VStack(alignment: .leading, spacing: 8) {
+                if let report = state?.report { Text(summary(report)).font(.callout).foregroundStyle(.secondary) }
+                Big("Писать") { engine.act("write") }
+                Button("Разложить иначе") { seed += 1; plan() }.buttonStyle(.link)
+            }
+        case "write":
+            VStack(alignment: .leading, spacing: 8) {
+                ProgressView(value: Double(state?.job.percent ?? 0), total: 100) { Text("Пишу, \(state?.job.percent ?? 0) %") }
+                Button(role: .destructive) { engine.act("stop") } label: { Label("Стоп", systemImage: "stop.fill").frame(maxWidth: .infinity) }
+                    .controlSize(.extraLarge).buttonStyle(.borderedProminent).tint(.red).keyboardShortcut(.escape, modifiers: [])
+            }
+        default: Working(Self.doing[stage] ?? "Работаю")
+        }
+    }
+
+    private static let doing = ["connect": "Подключаю", "home": "Ищу дом", "calibrate": "Снимаю стол", "find": "Ищу страницу", "plan": "Раскладываю текст",
+                                "set_pen": "Подвожу держатель", "park": "Отъезжаю", "test_pen": "Пробую карандаш"]
+
+    private var ready: Bool { !engine.busy && state?.plotter.homed == true }
+    private var paper: Double? { state?.page?.height_mm }
+    private var message: String? {
+        if !engine.refusal.isEmpty { return engine.refusal }
+        if let error = state?.error, !error.isEmpty { return error }
+        return state?.job.state == "stopped" ? "Остановлено, карандаш поднят" : nil
+    }
+    private var pageNote: String {
+        guard let page = state?.page else { return state?.report != nil ? "найдена" : "ещё не искал" }
+        let height = page.height_mm.map { "высота " + $0.formatted(.number.precision(.fractionLength(1))) + " мм" }
+        let rows = page.free_rows.flatMap { $0.count == 2 ? "свободны строки \($0[0])–\($0[1])" : nil }
+        return [height, rows].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    private func summary(_ report: EngineState.Report) -> String {
+        var parts: [String] = []
+        if let minutes = report.minutes { parts.append("около \(Int(minutes.rounded(.up))) мин") }
+        if let rows = report.rows, rows.count == 2 { parts.append("строки \(rows[0])–\(rows[1])") }
+        if let rest = report.rest_characters, rest > 0 { parts.append("не влезло знаков: \(rest)") }
+        return parts.joined(separator: ", ")
+    }
+
+    private func plan() { engine.act("plan", ["text": text, "size": size, "seed": seed]) }
+
+    private func answer(_ asked: Question) {
+        switch asked {
+        case .home: engine.act("home", ["clear": true])
+        case .calibrate: engine.act("calibrate")
+        case .pencil: engine.act("set_pen", ["paper": paper ?? 5])
+        case .marks: engine.act("test_pen", ["paper": paper ?? 5, "x": 75, "y": 170])
+        }
+    }
+
+    // MARK: Right
+
+    private var pictures: some View {
+        VStack(spacing: 0) {
+            Picker("", selection: $shown) {
+                Text("Сейчас").tag("live")
+                Text("План").tag("preview")
+                Text("Написано").tag("written")
+            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize().padding(12)
+            Group {
+                if let image = engine.pictures[shown] {
+                    Image(nsImage: image).resizable().scaledToFit()
+                        .rotationEffect(shown == "live" ? .degrees(180) : .zero)       // the phone hangs upside down
+                        .clipShape(.rect(cornerRadius: 10))
+                } else {
+                    ContentUnavailableView(shown == "live" ? "Нет картинки с телефона" : shown == "preview" ? "Плана ещё нет" : "Ещё ничего не написано", systemImage: "photo")
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding([.horizontal, .bottom], 14)
+        }
+        .background(.background.secondary)
+    }
+}
+
+private struct Light: View {
+    let on: Bool, warn: Bool, name: String, note: String
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: on && !warn ? "checkmark.circle.fill" : warn && on ? "exclamationmark.circle.fill" : "circle")
+                .foregroundStyle(on ? (warn ? .orange : .green) : .secondary)
+            Text(name).fontWeight(.medium)
+            Spacer()
+            Text(note).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct Big: View {
+    let title: String, action: () -> Void
+    init(_ title: String, action: @escaping () -> Void) { self.title = title; self.action = action }
+    var body: some View {
+        Button(action: action) { Text(title).frame(maxWidth: .infinity) }.controlSize(.extraLarge).buttonStyle(.borderedProminent)
+    }
+}
+
+private struct Working: View {
+    let title: String
+    init(_ title: String) { self.title = title }
+    var body: some View { HStack(spacing: 10) { ProgressView().controlSize(.small); Text(title) }.frame(height: 32) }
+}

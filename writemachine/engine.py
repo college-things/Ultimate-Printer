@@ -1,0 +1,232 @@
+"""One owner for the plotter, the phone and the job: the Mac app and scripts ask it, it decides what is allowed.
+
+  python -m writemachine.engine            listens on http://127.0.0.1:8770
+
+  GET  /state          everything the window shows, as JSON
+  GET  /picture/NAME   live, bed, preview, written
+  POST /do             {"action": "...", ...}; answers at once, the result shows up in /state
+
+One action runs at a time; `stop` always gets through. Only this Mac can reach it, and web pages are turned away.
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import cv2
+
+from . import daemon, legacy, station
+from .phone import PhoneError
+
+PORT = 8770
+
+
+class Refused(Exception):
+    pass
+
+
+class Engine:
+    def __init__(self, folder: Path = station.OUT / "job"):
+        self.folder = folder
+        self.lock = threading.Lock()
+        self.doing = ""                 # the running action
+        self.error = ""
+        self.said = ""
+        self.page: dict | None = None
+        self.report: dict | None = None
+        self.seen_plotter = {"connected": False, "homed": False}
+        self.seen_phone: dict = {"connected": False}
+        self.job: dict = {"state": "idle"}
+
+    # --- what the window shows
+
+    def watch(self) -> None:
+        """Asks the devices how they are, a few seconds apart, so /state never waits for a cable."""
+        while True:
+            self.look()
+            time.sleep(3)
+
+    def look(self, finished: bool = False) -> None:
+        try:
+            state = daemon.ask({"do": "status"}, timeout=5)
+            homed = self.seen_plotter["homed"]
+            if (finished or not self.doing) and state["job"]["state"] != "writing":
+                homed = station.homed()
+            self.seen_plotter = {"connected": True, "homed": homed}
+        except (legacy.PlotterError, OSError, ValueError):
+            self.seen_plotter = {"connected": False, "homed": False}
+        try:
+            phone = station.eye().status()
+            self.seen_phone = {"connected": True, "locked": phone.get("focus_locked"), "battery": phone.get("battery_percent"),
+                               "trouble": phone.get("trouble")}
+        except (PhoneError, OSError) as error:
+            self.seen_phone = {"connected": False, "trouble": str(error)}
+
+    def stage(self) -> str:
+        if self.doing:
+            return self.doing
+        if not self.seen_plotter["connected"]:
+            return "disconnected"
+        if not self.seen_plotter["homed"]:
+            return "not_homed"
+        if self.report is not None:
+            return "planned"
+        return "page" if self.page is not None else "homed"
+
+    def state(self) -> dict:
+        pictures = {name: path.stat().st_mtime for name in ("bed", "preview", "written") if (path := self.folder / f"{name}.jpg").exists()}
+        return {"stage": self.stage(), "error": self.error, "said": self.said, "plotter": self.seen_plotter, "phone": self.seen_phone,
+                "calibrated": station.CAMERA.exists(), "page": self.page, "report": self.report, "job": self.job, "pictures": pictures}
+
+    def picture(self, name: str) -> bytes | None:
+        if name == "live":
+            return station.eye().preview_frame()
+        path = self.folder / f"{name}.jpg"
+        return path.read_bytes() if name in ("bed", "preview", "written") and path.exists() else None
+
+    # --- what it does
+
+    def do(self, ask: dict) -> None:
+        action = ask.get("action", "")
+        if action == "stop":
+            daemon.ask({"do": "stop"}, timeout=5)
+            return
+        run = getattr(self, f"_{action}", None) if action in ACTIONS else None
+        if run is None:
+            raise Refused(f"unknown action {action}")
+        if action == "write" and self.report is None:
+            raise Refused("lay the text out first")
+        with self.lock:
+            if self.doing:
+                raise Refused(f"busy: {self.doing}")
+            self.doing, self.error, self.said = action, "", ""
+        threading.Thread(target=self._guarded, args=(run, ask), daemon=True).start()
+
+    def _guarded(self, run, ask: dict) -> None:
+        try:
+            run(ask)
+        except Exception as error:
+            self.error = str(error) or type(error).__name__
+        self.look(finished=True)                          # before the next action may start
+        self.doing = ""
+
+    def _connect(self, ask) -> None:
+        station.connect(ask.get("port", ""))
+
+    def _home(self, ask) -> None:
+        if ask.get("clear") is not True:
+            raise Refused("say first that the plate is free on the right")
+        self.page = self.report = None
+        station.home()
+
+    def _calibrate(self, ask) -> None:
+        found = station.calibrate()
+        self.said = f"{found['plate_off_square_mm']} mm"
+
+    def _find(self, ask) -> None:
+        self.page = self.report = None
+        self.page = station.find_page(self.folder)
+
+    def _set_pen(self, ask) -> None:
+        station.set_pen(float(ask["paper"]), float(ask.get("x", 100)), float(ask.get("y", 100)))
+
+    def _park(self, ask) -> None:
+        station.park()
+
+    def _test_pen(self, ask) -> None:
+        found = station.test_strokes(self.folder.parent / "pen", float(ask["paper"]), float(ask["x"]), float(ask["y"]))
+        station.learn_pen(found)
+        self.said = json.dumps(found)
+
+    def _plan(self, ask) -> None:
+        if not ask.get("text", "").strip():
+            raise Refused("there is no text")
+        self.report = None
+        self.folder.mkdir(parents=True, exist_ok=True)
+        text = self.folder / "text.txt"
+        text.write_text(ask["text"])
+        height = ask.get("height")
+        self.report = station.prepare(text, self.folder, ask.get("hand", ""), float(ask.get("size", 1)), ask.get("rows", ""),
+                                      int(ask.get("seed", 1)), height)
+
+    def _write(self, ask) -> None:
+        # A page takes many minutes; a Mac that falls asleep would leave the pen on the paper until the board lifts it.
+        awake = subprocess.Popen(["/usr/bin/caffeinate", "-i"])
+        try:
+            self.job = station.write(self.folder / "job.gcode", progress=lambda job: setattr(self, "job", dict(job)))
+        finally:
+            awake.terminate()
+        self.report = None                                # the same page must not be written over
+        if self.job["state"] == "failed":
+            raise RuntimeError(self.job.get("error", "writing failed"))
+        photo = station.photograph(self.folder / "written.jpg")
+        cv2.imwrite(str(self.folder / "written.jpg"), photo)
+
+
+ACTIONS = {"connect", "home", "calibrate", "find", "set_pen", "park", "test_pen", "plan", "write"}
+
+
+def serve(engine: Engine, port: int = PORT) -> ThreadingHTTPServer:
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *arguments):
+            pass
+
+        def _answer(self, code: int, body: bytes, kind: str = "application/json") -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _ours(self) -> bool:
+            # A web page can send requests to this port too; it cannot hide its Origin or fake the Host.
+            if self.headers.get("Origin") or self.headers.get("Host", "").split(":")[0] not in ("127.0.0.1", "localhost"):
+                self._answer(403, b'{"error": "not for web pages"}')
+                return False
+            return True
+
+        def do_GET(self):
+            if not self._ours():
+                return
+            if self.path == "/state":
+                return self._answer(200, json.dumps(engine.state()).encode())
+            if self.path.startswith("/picture/"):
+                try:
+                    picture = engine.picture(self.path[9:].split("?")[0])
+                except (PhoneError, OSError):
+                    picture = None
+                return self._answer(200, picture, "image/jpeg") if picture else self._answer(404, b"{}")
+            self._answer(404, b"{}")
+
+        def do_POST(self):
+            if not self._ours():
+                return
+            try:
+                ask = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 1 << 20)) or b"{}")
+                if self.path != "/do" or not isinstance(ask, dict):
+                    return self._answer(404, b"{}")
+                engine.do(ask)
+                self._answer(200, b"{}")
+            except (Refused, legacy.PlotterError, ValueError) as error:
+                self._answer(409, json.dumps({"error": str(error)}).encode())
+
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server.daemon_threads = True
+    return server
+
+
+def main() -> None:
+    engine = Engine()
+    server = serve(engine)
+    threading.Thread(target=engine.watch, daemon=True).start()
+    print(f"engine on http://127.0.0.1:{PORT}", flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

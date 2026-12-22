@@ -26,11 +26,13 @@ class Plotter:
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.job = {"state": "idle"}
+        # The board lets its motors go after ten idle minutes and still calls itself homed; the bed may have been pushed.
+        self.slept = False
 
     def handle(self, ask: dict) -> dict:
         what = ask.get("do")
         if what == "status":
-            return {"job": self.job}
+            return {"job": self.job, "slept": self.slept}
         if what == "stop":
             self.stop.set()
             return {"stopping": self.job["state"] == "writing"}
@@ -38,7 +40,7 @@ class Plotter:
             raise RuntimeError("a job is running: wait or send stop")
         if what == "send":
             with self.lock:
-                return {"replies": [self.link.send(line) for line in ask["lines"]]}
+                return {"replies": [self._send(line) for line in ask["lines"]]}
         if what == "run":
             self.link.pen_up = ask["pen_up"]
             self.stop.clear()
@@ -46,6 +48,14 @@ class Plotter:
             threading.Thread(target=self._run, args=(ask["lines"],), daemon=True).start()
             return {"started": True}
         raise RuntimeError(f"unknown request {what}")
+
+    def _send(self, line: str) -> list[str]:
+        reply = self.link.send(line)
+        if any("auto-disabled" in said for said in reply):
+            self.slept = True
+        if line.startswith("G28 Z"):
+            self.slept = False                            # `station.home` ends with it
+        return reply
 
     def _run(self, lines: list[str]) -> None:
         try:

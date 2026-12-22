@@ -110,7 +110,7 @@ def send(*lines: str) -> list[list[str]]:
 
 def homed() -> bool:
     state = " ".join(send("M503")[0])
-    return "Homed: X:true Y:true Z:true" in state
+    return "Homed: X:true Y:true Z:true" in state and not daemon.ask({"do": "status"})["slept"]
 
 
 def _check_firmware() -> None:
@@ -362,10 +362,33 @@ def _run(lines: list[str], pen_up: str, progress=None, camera: PixelEye | None =
                 pass                                      # a phone that is asleep must not spoil the page
 
 
+def moved(before: np.ndarray, after: np.ndarray, camera: Camera) -> float:
+    """How far, in millimetres, what lies on the bed has moved between two photos: the worst of nine places."""
+    a, b = (cv2.cvtColor(p, cv2.COLOR_BGR2GRAY).astype(np.float32) for p in (before, after))
+    worst, half = [], 200
+    for x in (50, 95, 140):
+        for y in (60, 115, 170):
+            px, py = apply_homography(np.linalg.inv(camera.to_bed), np.array([[x, y]], float))[0].astype(int)
+            if not (half <= px < a.shape[1] - half and half <= py < a.shape[0] - half):
+                continue
+            window = np.s_[py - half:py + half, px - half:px + half]
+            (dx, dy), sure = cv2.phaseCorrelate(a[window], b[window], cv2.createHanningWindow((2 * half, 2 * half), cv2.CV_32F))
+            if sure > 0.1:
+                ends = apply_homography(camera.to_bed, np.array([[px, py], [px + dx, py + dy]], float))
+                worst.append(float(np.linalg.norm(ends[1] - ends[0])))
+    return max(worst) if worst else float("inf")
+
+
 def write(gcode_path: Path, progress=None) -> dict:
-    """MOVES, PEN DOWN. Sends one prepared page and waits for it."""
+    """MOVES, PEN DOWN. Sends one prepared page and waits for it. Refuses if the page has moved since it was planned."""
     lines = check(gcode_path)
     _need_home()
+    planned_on = gcode_path.parent / "bed.jpg"
+    if planned_on.exists():
+        now = photograph(gcode_path.parent / "start.jpg")
+        off = moved(cv2.imread(str(planned_on)), now, Camera.load(CAMERA))
+        if off > 0.5:
+            raise ValueError("the notebook has moved since the text was laid out: lay it out again")
     top = max([float(z) for line in lines for z in re.findall(r"\bZ(\d+(?:\.\d+)?)", line)] or [PARK_Z])
     lines += [f"G1 Z{PARK_Z:.2f} F600", f"G0 X{PARK_X:.1f} Y0 F6000", "M400"]
     try:
