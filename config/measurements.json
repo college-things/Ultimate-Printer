@@ -1,0 +1,18 @@
+{
+  "_about": "Your own measurements, in mm. Edit, then run .venv/bin/python cad/build.py. Names are the fields of Machine in cad/machine.py.",
+  "page_width": 170.0,
+  "page_height": 205.0,
+  "notebook_thickness": 8.0,
+  "old_x_rod": 436.0,
+  "z_rod": 380.0,
+  "lead_screw": 345.0,
+  "x_end_height": 60.0,
+  "x_end_depth": 22.0,
+  "x_end_inboard": 30.0,
+  "carriage_width": 62.0,
+  "bed_bearing_span": 125.0,
+  "bed_carriage_height": 18.0,
+  "motor_height": 40.0,
+  "x_rod": 550.0,
+  "camera": "pixel6a"
+}

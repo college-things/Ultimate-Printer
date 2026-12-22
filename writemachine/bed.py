@@ -1,0 +1,158 @@
+"""The phone's view of the bed as it stands: photo pixels to machine millimetres, and where the paper lies.
+
+The phone is fixed to the frame and looks down with the bed at Y 0. The bare plate is a 220 mm square whose place
+under the pen was measured, so one photo of the empty plate gives the map. No dots need to be plotted.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+
+from .registration import Camera, apply_homography, fit_homography
+
+
+def upright(photo: np.ndarray) -> np.ndarray:
+    """The phone hangs with its top towards the front of the machine, so its photos are upside down for a reader.
+    Everything here works on the photo turned round: left is the machine's left, up is the back, as on the page."""
+    return cv2.rotate(photo, cv2.ROTATE_180)
+
+PHOTO_FOCAL_35MM = 27.0       # Pixel 6a main lens, from the photo's own EXIF
+
+
+@dataclass
+class Plate:
+    """Where the plate's edges are in machine coordinates: the X,Y at which the pen would touch them."""
+    size: float = 220.0
+    left_x: float = 14.0      # X homes with the pen on the plate's right edge (X 234)
+    back_y: float = 3.0       # Y homes with the pen 3 mm behind the plate's back edge
+
+    def corners(self) -> np.ndarray:
+        """On the upright photo: top left, top right, bottom right, bottom left. Y grows towards the front, so a page
+        reads the same way round as the machine counts."""
+        l, r, b, f = self.left_x, self.left_x + self.size, self.back_y, self.back_y + self.size
+        return np.array([[l, b], [r, b], [r, f], [l, f]])
+
+
+def _line(points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """A straight line through edge points, ignoring strays."""
+    vx, vy, x, y = cv2.fitLine(points.astype(np.float32), cv2.DIST_HUBER, 0, 0.01, 0.01).ravel()
+    point, way = np.array([x, y]), np.array([vx, vy])
+    away = np.abs((points - point) @ np.array([-vy, vx]))
+    kept = points[away <= max(1.5, 2 * np.median(away))]
+    vx, vy, x, y = cv2.fitLine(kept.astype(np.float32), cv2.DIST_L2, 0, 0.01, 0.01).ravel()
+    return np.array([x, y]), np.array([vx, vy])
+
+
+def _cross(a, b) -> np.ndarray:
+    (p, d), (q, e) = a, b
+    t = np.linalg.solve(np.column_stack([d, -e]), q - p)[0]
+    return p + t * d
+
+
+def quad_corners(mask: np.ndarray) -> np.ndarray | None:
+    """Corners of the biggest four-sided patch of a mask: top left, top right, bottom right, bottom left.
+    Rounded or covered corners do not matter: each side is fitted along its middle and the sides are crossed."""
+    contours, _ = cv2.findContours(mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    if not contours:
+        return None
+    contour = max(contours, key=cv2.contourArea)
+    if cv2.contourArea(contour) < 0.02 * mask.size:
+        return None
+    box = cv2.boxPoints(cv2.minAreaRect(contour))
+    centre = box.mean(axis=0)
+    box = np.array(sorted(box, key=lambda p: np.arctan2(p[1] - centre[1], p[0] - centre[0])))   # from top left, clockwise
+    points = contour.reshape(-1, 2).astype(float)
+    sides = []
+    for i in range(4):
+        a, b = box[i], box[(i + 1) % 4]
+        length = np.linalg.norm(b - a)
+        way = (b - a) / length
+        along = (points - a) @ way / length
+        away = np.abs((points - a) @ np.array([-way[1], way[0]]))
+        near = points[(along > 0.15) & (along < 0.85) & (away < 0.08 * length)]
+        if len(near) < 20:
+            return None
+        sides.append(_line(near))
+    return np.array([_cross(sides[i - 1], sides[i]) for i in range(4)])
+
+
+def _grab(photo: np.ndarray, sure: np.ndarray, sure_not: np.ndarray) -> np.ndarray:
+    mask = np.full(photo.shape[:2], cv2.GC_PR_BGD, np.uint8)
+    mask[sure], mask[sure_not] = cv2.GC_FGD, cv2.GC_BGD
+    cv2.grabCut(photo, mask, None, np.zeros((1, 65)), np.zeros((1, 65)), 4, cv2.GC_INIT_WITH_MASK)
+    return (mask == cv2.GC_FGD) | (mask == cv2.GC_PR_FGD)
+
+
+def find_plate(photo: np.ndarray, small: int = 1000) -> np.ndarray:
+    """The bare plate's corners on a photo, in photo pixels."""
+    scale = small / max(photo.shape[:2])
+    view = cv2.resize(photo, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    h, w = view.shape[:2]
+    y, x = np.mgrid[:h, :w]
+    inside = (np.abs(x - w * 0.51) < w * 0.34) & (np.abs(y - h * 0.59) < h * 0.25)
+    outside = (np.abs(x - w * 0.51) > w * 0.46) | (y > h * 0.95) | (y < h * 0.22)
+    found = _grab(view, inside, outside)
+    found = cv2.morphologyEx(found.astype(np.uint8), cv2.MORPH_OPEN, np.ones((9, 9)))
+    corners = quad_corners(found)
+    if corners is None:
+        raise ValueError("the bed plate was not found: photograph it empty, with the bed at Y 0")
+    sides = np.linalg.norm(np.roll(corners, -1, axis=0) - corners, axis=1)
+    if sides.max() / sides.min() > 1.12:
+        raise ValueError(f"what was found is not the square plate (sides {np.round(sides / scale)} px)")
+    return (corners + 0.5) / scale - 0.5
+
+
+def calibrate_from_plate(photo: np.ndarray, plate: Plate = Plate()) -> tuple[Camera, float]:
+    """The camera's map from one photo of the bare plate, and how far from square the plate came out, in mm."""
+    corners = find_plate(photo)
+    to_bed = fit_homography(corners, plate.corners())
+    pixels_per_mm = float(np.mean(np.linalg.norm(np.roll(corners, -1, axis=0) - corners, axis=1))) / plate.size
+    focal = float(np.hypot(*photo.shape[:2])) * PHOTO_FOCAL_35MM / 43.27
+    middle = np.array([[photo.shape[1] / 2, photo.shape[0] / 2]])
+    centre = apply_homography(to_bed, middle)[0]
+    # Four points always fit a homography, so the check is the plate's diagonals in a plain scaled view.
+    diagonals = np.linalg.norm(corners[[0, 1]] - corners[[2, 3]], axis=1) / pixels_per_mm
+    return Camera(to_bed, height_mm=focal / pixels_per_mm, centre=(float(centre[0]), float(centre[1])), bed_y_at_photo=0.0), \
+        float(abs(diagonals[0] - diagonals[1]))
+
+
+def find_paper(photo: np.ndarray, camera: Camera, plate: Plate = Plate(), small: int = 1400) -> np.ndarray | None:
+    """Corners of a sheet on the plate, in machine mm: top left of the page as read from the front, then clockwise.
+    None when the plate looks empty. White paper is evenly bright once its printed lines are closed over; the plate
+    is stained and scratched."""
+    scale = small / max(photo.shape[:2])
+    view = cv2.resize(photo, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    # Printed lines and writing are thin and dark: closing covers them with the paper's own colour.
+    clean = cv2.medianBlur(cv2.morphologyEx(view, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))), 5)
+    light = cv2.cvtColor(clean, cv2.COLOR_BGR2LAB)[..., 0].astype(float)
+    rough = cv2.GaussianBlur(np.abs(light - cv2.GaussianBlur(light, (0, 0), 4)), (0, 0), 5)
+    h, w = light.shape
+    y, x = np.mgrid[:h, :w]
+    machine = camera.machine(np.stack([(x + 0.5) / scale, (y + 0.5) / scale], axis=-1))
+    over = (machine[..., 0] > plate.left_x - 60) & (machine[..., 0] < plate.left_x + plate.size + 60) & (machine[..., 1] > plate.back_y - 1)
+    # A big sheet is more than half of the view, so the middle brightness may already be the paper's own.
+    middle, bright = np.percentile(light[over], [60, 95])
+    smooth = over & (rough < 1.2) & (light > min(middle, bright * 0.75))
+    smooth = cv2.morphologyEx(smooth.astype(np.uint8), cv2.MORPH_OPEN, np.ones((31, 31)))
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(smooth)
+    if count < 2:
+        return None
+    biggest = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    pixels_per_mm = float(np.sqrt(abs(np.linalg.det(np.linalg.inv(camera.to_bed)[:2, :2])))) * scale
+    if stats[biggest, cv2.CC_STAT_AREA] < 60 * 60 * pixels_per_mm ** 2:
+        return None
+    sure = cv2.erode((labels == biggest).astype(np.uint8), np.ones((15, 15))).astype(bool)
+    found = _grab(clean, sure, ~over)
+    found = cv2.morphologyEx(found.astype(np.uint8), cv2.MORPH_OPEN, np.ones((21, 21)))
+    corners = quad_corners(found)
+    if corners is None:
+        return None
+    # A real sheet fills its own four sides; stains on the plate do not.
+    filled = found.sum() / max(1.0, cv2.contourArea(corners.astype(np.float32)))
+    page = camera.machine((corners + 0.5) / scale - 0.5)
+    sides = np.linalg.norm(np.roll(page, -1, axis=0) - page, axis=1)
+    if not 0.93 < filled < 1.07 or sides.min() < 80 or max(abs(sides[0] - sides[2]), abs(sides[1] - sides[3])) > 6:
+        return None
+    return page

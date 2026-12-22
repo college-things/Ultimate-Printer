@@ -1,0 +1,15 @@
+[project]
+name = "writemachine"
+version = "0.1.0"
+description = "Writes Inkwell pages with a real pen: strokes, motion, registration, checking."
+requires-python = ">=3.11"
+dependencies = ["numpy", "scipy", "scikit-image", "pillow", "opencv-python-headless", "pyserial", "mcp>=2"]
+
+[project.scripts]
+wm = "writemachine.cli:main"
+
+[tool.setuptools]
+packages = ["writemachine"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

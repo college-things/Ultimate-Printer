@@ -1,0 +1,12 @@
+.venv/
+out/
+__pycache__/
+*.egg-info/
+tools/inkplan/inkplan
+profiles/*.local.json
+config/camera.json
+config/connection.json
+tools/inkplan/hook.py
+firmware/.pio/
+.DS_Store
+.pytest_cache/

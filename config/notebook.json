@@ -1,0 +1,13 @@
+{
+  "spine_x": 204.0,
+  "page_width": 170.0,
+  "top_y": 230.0,
+  "page_height": 205.0,
+  "surface_z": 12.0,
+  "turn_bed_y": 127.0,
+  "grab_from_spine": 100.0,
+  "cup_dx": 0.0,
+  "cup_dy": -28.0,
+  "cup_dz": 0.0,
+  "roller_dz": 1.0
+}

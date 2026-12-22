@@ -1,0 +1,134 @@
+"""Holds the plotter's serial port open between commands.
+
+Opening the port restarts the board, which forgets where it is. So one process opens it once and answers on a
+local socket; everything else (the wm commands, Claude) talks to that. One JSON object per line each way.
+
+  python -m writemachine.daemon --port /dev/cu.usbserial-XXXX
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import socket
+import socketserver
+import threading
+import time
+from pathlib import Path
+
+from . import legacy
+
+SOCKET = Path(__file__).resolve().parent.parent / "out" / "plotter.sock"
+
+
+class Plotter:
+    def __init__(self, port):
+        self.link = legacy.Link(port, reply_timeout=150)
+        self.lock = threading.Lock()
+        self.stop = threading.Event()
+        self.job = {"state": "idle"}
+
+    def handle(self, ask: dict) -> dict:
+        what = ask.get("do")
+        if what == "status":
+            return {"job": self.job}
+        if what == "stop":
+            self.stop.set()
+            return {"stopping": self.job["state"] == "writing"}
+        if self.job["state"] == "writing":
+            raise RuntimeError("a job is running: wait or send stop")
+        if what == "send":
+            with self.lock:
+                return {"replies": [self.link.send(line) for line in ask["lines"]]}
+        if what == "run":
+            self.link.pen_up = ask["pen_up"]
+            self.stop.clear()
+            self.job = {"state": "writing", "percent": 0, "started": time.time()}
+            threading.Thread(target=self._run, args=(ask["lines"],), daemon=True).start()
+            return {"started": True}
+        raise RuntimeError(f"unknown request {what}")
+
+    def _run(self, lines: list[str]) -> None:
+        try:
+            with self.lock:
+                self.link.stream(lines, progress=lambda i, n: self.job.update(percent=100 * i // n), should_stop=self.stop.is_set)
+            self.job.update(state="done", percent=100)
+        except legacy.Stopped:
+            self.job.update(state="stopped")
+        except Exception as error:
+            self.job.update(state="failed", error=str(error))
+        self.job["seconds"] = round(time.time() - self.job["started"], 1)
+
+
+def ask(request: dict, timeout: float = 200) -> dict:
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(timeout)
+        try:
+            s.connect(str(SOCKET))
+        except OSError as error:
+            raise legacy.PlotterError("the plotter daemon is not running: wm connect") from error
+        s.sendall((json.dumps(request) + "\n").encode())
+        reply = json.loads(s.makefile().readline())
+    if "error" in reply:
+        raise legacy.PlotterError(reply["error"])
+    return reply
+
+
+class DaemonLink:
+    """Stands in for legacy.Link, with the port held by the daemon: the tools and the commands can take turns."""
+
+    def __init__(self, pen_up: str, sleep=time.sleep):
+        self.pen_up, self.sleep = pen_up, sleep
+
+    def send(self, line: str) -> list[str]:
+        return ask({"do": "send", "lines": [line]})["replies"][0]
+
+    def stream(self, lines: list[str], progress=None, should_stop=None) -> int:
+        ask({"do": "run", "lines": lines, "pen_up": self.pen_up})
+        while True:
+            self.sleep(0.5)
+            if should_stop and should_stop():
+                ask({"do": "stop"})
+            job = ask({"do": "status"})["job"]
+            if progress:
+                progress(job["percent"], 100)
+            if job["state"] == "stopped":
+                raise legacy.Stopped("stopped")
+            if job["state"] == "failed":
+                raise legacy.PlotterError(job["error"])
+            if job["state"] == "done":
+                return len(lines)
+
+
+def serve(port, path: Path = SOCKET) -> socketserver.ThreadingUnixStreamServer:
+    plotter = Plotter(port)
+
+    class Handler(socketserver.StreamRequestHandler):
+        def handle(self):
+            try:
+                reply = plotter.handle(json.loads(self.rfile.readline()))
+            except Exception as error:
+                reply = {"error": str(error)}
+            self.wfile.write((json.dumps(reply) + "\n").encode())
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.unlink(missing_ok=True)
+    server = socketserver.ThreadingUnixStreamServer(str(path), Handler)
+    server.daemon_threads = True
+    path.chmod(0o600)
+    return server
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", default="")
+    port = parser.parse_args().port or legacy.find_ports()[0]
+    server = serve(legacy.open_port(port))
+    print(f"holding {port}", flush=True)
+    try:
+        server.serve_forever()
+    finally:
+        SOCKET.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    main()
