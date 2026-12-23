@@ -73,8 +73,9 @@ def test_software_defaults_match_the_machine_model():
 def test_notebook_strap_hooks_on_the_plate_and_lies_low():
     import parts
     from common import box, size
-    strap, plate = parts.notebook_strap(), 220.0
-    relaxed = plate * 0.97
+    relaxed = 229.4
+    strap = parts.notebook_strap(relaxed)
+    assert abs((strap - parts.notebook_strap()).volume()) < 1e-6
     # Outline is in X and Y, the width in Z. Nothing where the plate (3 mm) and the paper are:
     assert (strap ^ box(4.6, relaxed - 4.6, -3.0, -0.01, -1, 9)).volume() < 1e-6
     # but something under the plate at both ends, and only 1.2 mm above the paper for the pencil to pass over.

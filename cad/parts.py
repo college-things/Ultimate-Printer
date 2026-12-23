@@ -46,16 +46,17 @@ def rod_clamp(axis_height: float = 14.0) -> Manifold:
     return part
 
 
-def notebook_strap(plate: float = 220.0, plate_thickness: float = 3.0, width: float = 8.0, thickness: float = 1.2, stretch: float = 0.03) -> Manifold:
+def notebook_strap(length: float = 229.4, plate_thickness: float = 3.0, width: float = 8.0, thickness: float = 1.2) -> Manifold:
     """A TPU band that holds a notebook on the old plotter's plate: hooked on the back edge, pulled over the page's
     margin, hooked on the front edge. Two are used, one by the fold and one on the outer margin; any thickness fits.
 
     They run front to back because beside the plate there are only 18 to 19 mm to the Z motors. The band is printed on
-    its edge, so its layers run the whole length. It is shorter than the plate by `stretch`, which is 6 to 10 N with 90A TPU, by the height of the notebook.
+    its edge, so its layers run the whole length. `length` is between the hooks, lying loose. The first pair was 213.4,
+    for a plate of 220, and in 90A TPU could not be pulled over both edges; these are 16 mm longer.
 
     Under the plate there are about 10 mm to the carriage, but springs stand 8 mm from its corners: the straps go at
     X 30 or more and X 220 or less on the machine."""
-    long = plate * (1 - stretch)
+    long = length
     wall, lip, under = 3.2, 4.5, 3.6                     # thick enough for soft TPU (90A) not to unroll
     top, low = thickness, -plate_thickness - 0.3
     band = CrossSection([[(-wall, 0), (long + wall, 0), (long + wall, top), (-wall, top)]])
