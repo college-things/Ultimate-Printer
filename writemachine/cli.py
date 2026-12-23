@@ -202,6 +202,11 @@ def cmd_station(args) -> int:
                                   Path(args.photo) if args.photo else None, _touches(args.touch))
             print(json.dumps(report, indent=2, ensure_ascii=False))
             print(f"Look at {Path(args.out) / 'preview.jpg'}, then: wm go {Path(args.out) / 'job.gcode'}")
+        elif args.command == "draw":
+            from . import drawing
+            print(json.dumps(drawing.prepare(Path(args.picture), Path(args.out), args.width, _pair(args.at), args.seed,
+                                             Path(args.photo) if args.photo else None, _touches(args.touch))))
+            print(f"Look at {Path(args.out) / 'preview.jpg'}, then: wm go {Path(args.out) / 'job.gcode'}")
         elif args.command == "note":
             photo = Path(args.photo) if args.photo else None
             report = station.prepare(Path(args.text), Path(args.out), args.hand, args.size, args.rows, args.seed, args.height, photo, args.width, args.lines,
@@ -352,6 +357,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--seed", type=int, default=1); p.add_argument("--height", type=float, default=None, help="measured height of the page, mm")
     p.add_argument("--width", type=float, default=1.0, help="letters this much narrower or wider, 0.6 to 1.4")
     p.add_argument("--lines", type=float, default=1.0, help="0.5 writes on every row of squares in place of every second")
+    paper(p)
+    p = sub.add_parser("draw", help="MOVES: a photo of a landscape to a pen drawing, hatched closer where it is darker")
+    p.add_argument("picture"); p.add_argument("--out", default="out/drawing"); p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--width", type=float, default=118, help="mm"); p.add_argument("--at", default="6,12", help="mm from the page's upper left corner")
     paper(p)
     p = sub.add_parser("copy", help="MOVES: a photo of a written squared page to a program that writes it again, square for square")
     p.add_argument("original"); p.add_argument("--out", default="out/copy"); p.add_argument("--seed", type=int, default=1)
