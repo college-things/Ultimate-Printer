@@ -660,6 +660,16 @@ def moved(before: np.ndarray, after: np.ndarray, camera: Camera) -> float:
     return max(worst) if worst else float("inf")
 
 
+def _over_the_straps(lines: list[str]) -> list[str]:
+    """The same program, begun high up: from its parking place the pen crosses the straps to its first letter at PARK_Z and
+    only comes down there. Lowered first, it hooked the end of the right strap and pulled it over the page."""
+    for line in lines:
+        at = re.match(r"G[01] X(-?[\d.]+) Y(-?[\d.]+)", line)
+        if at:
+            return ["G90", f"G1 Z{PARK_Z:.2f} F600", f"G0 X{at[1]} Y{at[2]} F6000", *lines]
+    return lines
+
+
 def _with_progress(lines: list[str], minutes: float, page: int, pages: int) -> list[str]:
     """The same program with the display told how far it is, at every percent."""
     out, last = [], -1
@@ -687,13 +697,12 @@ def write(gcode_path: Path, progress=None, page: int = 1, pages: int = 1) -> dic
         off = moved(cv2.imread(str(planned_on)), now, Camera.load(CAMERA))
         if off > 0.5:
             raise ValueError("the notebook has moved since the text was laid out: lay it out again")
-    top = max([float(z) for line in lines for z in re.findall(r"\bZ(\d+(?:\.\d+)?)", line)] or [PARK_Z])
-    lines += [f"G1 Z{PARK_Z:.2f} F600", f"G0 X{PARK_X:.1f} Y0 F6000", "M400"]
+    lines = _over_the_straps(lines) + [f"G1 Z{PARK_Z:.2f} F600", f"G0 X{PARK_X:.1f} Y0 F6000", "M400"]
     try:
         camera = eye()
     except EyeError:
         camera = None
-    return _run(lines, f"G1 Z{top + 3:.2f} F600", progress, camera)
+    return _run(lines, f"G1 Z{PARK_Z:.2f} F600", progress, camera)     # a stop lifts it as high, wherever it is
 
 
 def test_strokes(folder: Path, paper_mm: float, x: float, y: float) -> dict:
@@ -701,9 +710,9 @@ def test_strokes(folder: Path, paper_mm: float, x: float, y: float) -> dict:
     _need_home()
     folder.mkdir(parents=True, exist_ok=True)
     pen, camera = Pen.load(), Camera.load(CAMERA)
-    lines = test_program(paper_mm, x, y, pen)
+    lines = _over_the_straps(test_program(paper_mm, x, y, pen))
     before = photograph(folder / "before.jpg")
-    state = _run(lines, f"G1 Z{pen.up(paper_mm) + 3:.2f} F600", None, eye())
+    state = _run(lines, f"G1 Z{PARK_Z:.2f} F600", None, eye())
     if state["state"] != "done":
         raise legacy.PlotterError(f"the test was not finished: {state.get('error', state['state'])}")
     after = photograph(folder / "after.jpg")

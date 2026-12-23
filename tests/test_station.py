@@ -231,7 +231,7 @@ def test_a_tap_on_the_phone_stops_the_pen(board, tmp_path, monkeypatch):
     monkeypatch.setattr(Eye, "status",
                         lambda self: {"focus_locked": True, "stop_pressed": int(next(asked) > 1)}, raising=False)
     assert station.write(program)["state"] == "stopped"
-    assert moves(board)[-1] == "G1 Z13.00 F600"
+    assert moves(board)[-1] == f"G1 Z{station.PARK_Z:.2f} F600"
 
 
 def test_an_error_lifts_the_pen(board):
@@ -437,3 +437,15 @@ def test_a_page_touched_twice_may_lie_lower_on_one_side():
     left, right = station.level(corners, [(96, 168, 0.3), (154, 168, 1.3)])[:2]
     assert left[2] < 0.1 and right[2] > 1.6
     assert -0.7 <= left[2] and right[2] <= 2.3                                     # never far past what was touched
+
+
+def test_the_pen_crosses_the_straps_high_up():
+    page = ["M73 P0 R12 C1 D1", "G90", "G1 Z8.48 F600", "G0 X77.02 Y3.695 F6000", "G1 X78 Y3 Z4 F900", "M400"]
+    lines = station._over_the_straps(page)
+    across = lines.index("G0 X77.02 Y3.695 F6000")
+    assert lines[across - 1] == f"G1 Z{station.PARK_Z:.2f} F600", "it goes over before it comes down"
+    assert lines[across + 1:] == page
+    assert station._over_the_straps(["G90", "M400"]) == ["G90", "M400"]
+    pen = station.Pen(dx=-11, dy=20)
+    first = [l for l in station._over_the_straps(station.test_program(2.0, 100, 100, pen)) if l != "G90"]
+    assert first[0] == f"G1 Z{station.PARK_Z:.2f} F600" and first[1].startswith("G0 X")
