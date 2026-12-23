@@ -18,7 +18,7 @@ It joins three projects: the plotter and its firmware from [Pen-Plotter](https:/
 | Mac window (`apps/mac`) | Leads through the first page and through many: progress, a 3D animation of turning the page, a voice (Russian, Ukrainian, English), what the camera sees, countdown. Every screen was checked against a stand-in for the engine (`tests/fake_engine.py`). It has not driven the real machine yet. Run `xcodegen generate` before building. |
 | Engine (`writemachine/station.py`) | Tested against a stand-in for the board, and with Inkwell on a real photo. |
 | Inkwell's G-code for the page on the bed | Works on photos from the phone: finds the page, its height (to about 1 mm) and its free rows, and writes a checked program in about 3 s. Squared paper only. |
-| Head with a floating pencil (`cad/float_holder.py`) | Rebuilt on the old head's own base and switch arm, printed and fitted. Not moved yet: homing, the camera's map and the pencil's marks come next. |
+| Head with a floating pen (`cad/float_holder.py`) | Rebuilt on the old head's own base and switch arm, printed and fitted. A gel pen writes a full page, dark and in its place; a hard pencil comes out faint. |
 | Notebook straps (`cad/parts.py`) | The first pair was too short. Four lengths now, for notebooks of 22, 40, 60 and 90 sheets, told apart by 1 to 4 notches on the tab; `cad/strap_plates.py` lays them out for the printer. To be printed. |
 | Writing | **Nothing has been written on paper yet.** |
 
