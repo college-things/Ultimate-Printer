@@ -169,17 +169,18 @@ class Link:
                 return replies
             replies.append(text)
 
-    def look_ahead(self) -> bool:
-        """Firmware from 1.6 joins moves at speed and answers `ok` when a move is queued, not when it is over."""
+    def version(self) -> tuple[int, int]:
         said = re.search(r"FIRMWARE_VERSION:(\d+)\.(\d+)", " ".join(self.send("M115")))
-        return bool(said) and (int(said[1]), int(said[2])) >= (1, 6)
+        return (int(said[1]), int(said[2])) if said else (0, 0)
 
     def stream(self, lines: list[str], progress: Callable[[int, int], None] | None = None,
                should_stop: Callable[[], bool] | None = None) -> int:
         """Runs a program. On any error, Ctrl-C or a stop request the pen is lifted before the error is passed on.
         Returns lines sent."""
         commands = [l for l in lines if l.strip()]
-        ahead = self.look_ahead()
+        version = self.version()
+        ahead = version >= (1, 6)       # joins moves at speed and answers `ok` when a move is queued, not when it is over
+        display = version >= (2, 0)     # has screens, sounds and a button of its own
         window = 6 if ahead else 1      # lines on the way at once; the board keeps 8, and its input holds 256 characters
         waiting: deque[str] = deque()
         sent = 0
@@ -200,6 +201,8 @@ class Link:
                     waiting.popleft()
                     return
                 if text.startswith("error:"):
+                    if "stopped by button" in text:
+                        raise Stopped("stopped with the plotter's button")
                     raise PlotterError(f"{waiting[0]} -> {text}")
 
         try:
@@ -233,6 +236,8 @@ class Link:
         except BaseException:
             try:
                 self._break_off(waiting, ahead)
+                if display:             # after its own button the board refuses every move until it is told to go on
+                    self.send("M108")
                 self.send(self.pen_up)
                 if ahead:
                     self.send("M810 S0")

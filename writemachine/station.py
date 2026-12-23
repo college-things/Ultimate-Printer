@@ -120,13 +120,18 @@ def homed() -> bool:
     return "Homed: X:true Y:true Z:true" in state and not daemon.ask({"do": "status"})["slept"]
 
 
-def _check_firmware() -> None:
-    """Before 1.6 `G28 X` homed all the axes, and Z went down on whatever lay on the bed. 1.6.1 lifts faster if told to."""
+def _version() -> tuple[int, int, int]:
     said = re.search(r"SimplePlotter[^0-9]*(\d+)\.(\d+)\.(\d+)", " ".join(send("M115")[0]))
     if said is None:
         raise legacy.PlotterError("the board does not say which firmware it runs")
-    if tuple(map(int, said.groups())) < (1, 6, 1):
-        raise legacy.PlotterError(f"the board runs firmware {'.'.join(said.groups())}: flash firmware/ (1.6.1) first")
+    return int(said[1]), int(said[2]), int(said[3])
+
+
+def _check_firmware() -> None:
+    """Before 1.6 `G28 X` homed all the axes, and Z went down on whatever lay on the bed. 1.6.1 lifts faster if told to."""
+    version = _version()
+    if version < (1, 6, 1):
+        raise legacy.PlotterError(f"the board runs firmware {'.'.join(map(str, version))}: flash firmware/ first")
 
 
 def home() -> None:
@@ -189,6 +194,30 @@ def photograph(path: str | Path) -> np.ndarray:
     photo = bed.upright(cv2.imread(str(path)))
     cv2.imwrite(str(path), photo, [cv2.IMWRITE_JPEG_QUALITY, 95])
     return photo
+
+
+def glance(path: str | Path) -> np.ndarray:
+    """One photo without moving anything: hands may be on the bed. Only right while the head is parked."""
+    path = Path(path)
+    eye().snapshot(path)
+    return bed.upright(cv2.imread(str(path)))
+
+
+def show(*lines: str) -> None:
+    """Lines for the board's own display and beeper. Firmware 1 has neither, and a dark display must not spoil a page."""
+    try:
+        if _version() >= (2, 0):
+            send(*lines)
+    except legacy.PlotterError:
+        pass
+
+
+def presses() -> tuple[int, int] | None:
+    """How often the board's button was clicked, and held to stop. Both only grow. None without a button."""
+    if _version() < (2, 0):
+        return None
+    said = re.search(r"button:(\d+) stop:(\d+)", " ".join(send("M71")[0]))
+    return (int(said[1]), int(said[2])) if said else None
 
 
 def calibrate() -> dict:
@@ -423,9 +452,26 @@ def moved(before: np.ndarray, after: np.ndarray, camera: Camera) -> float:
     return max(worst) if worst else float("inf")
 
 
-def write(gcode_path: Path, progress=None) -> dict:
+def _with_progress(lines: list[str], minutes: float, page: int, pages: int) -> list[str]:
+    """The same program with the display told how far it is, at every percent."""
+    out, last = [], -1
+    for i, line in enumerate(lines):
+        percent = 100 * i // len(lines)
+        if percent != last:
+            out.append(f"M73 P{percent} R{minutes * (100 - percent) / 100:.0f} C{page} D{pages}")
+            last = percent
+        out.append(line)
+    return out
+
+
+def write(gcode_path: Path, progress=None, page: int = 1, pages: int = 1) -> dict:
     """MOVES, PEN DOWN. Sends one prepared page and waits for it. Refuses if the page has moved since it was planned."""
     lines = check(gcode_path)
+    if _version() >= (2, 0):
+        report = gcode_path.parent / "report.json"
+        minutes = json.loads(report.read_text()).get("minutes", 0) if report.exists() else 0
+        lines = _with_progress(lines, minutes, page, pages)
+        show("M70 S0")
     _need_home()
     planned_on = gcode_path.parent / "bed.jpg"
     if planned_on.exists():

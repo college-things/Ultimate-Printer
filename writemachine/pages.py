@@ -1,0 +1,221 @@
+"""A text longer than a page: write, ask for the next page, look at it, go on. See docs/PAGES.md.
+
+From the end of one page to the end of the countdown before the next nothing here moves the machine: a person's hands
+are on the bed. All photos in between are `station.glance`, which does not move either.
+"""
+from __future__ import annotations
+
+import math
+import shutil
+import threading
+import time
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from . import legacy, station
+from .phone import PhoneError
+from .registration import Camera
+
+STEADY = 3                      # photos in a row that must show the same new page without a hand
+COUNTDOWN_S = 5
+NEVER = ("hand", "empty", "dark")  # what no person can talk the machine out of
+SHIFT_MM = 1.0                  # a page that lies still moves less than this between two photos
+CROOKED_DEG = 4.0
+FULL = 0.92                     # share of the rows with writing
+REMIND_S = 30
+LOOK_AGAIN_S = 0.8
+
+
+def look(photo: np.ndarray, before: np.ndarray | None) -> dict:
+    from . import seeing
+    return seeing.look(photo, Camera.load(station.CAMERA), before)
+
+
+def word(seen: dict) -> str:
+    """What the camera saw, as the one word that decides."""
+    if seen["sees"] != "page":
+        return seen["sees"]
+    if seen.get("same_as_before"):
+        return "same"
+    if abs(seen.get("turned") or 0) > CROOKED_DEG:
+        return "crooked"
+    return "full" if (seen.get("written") or 0) >= FULL else "new"
+
+
+def _shift(a: dict | None, b: dict) -> float:
+    if not a or not a.get("corners") or not b.get("corners"):
+        return math.inf
+    return float(np.linalg.norm(np.array(a["corners"]) - np.array(b["corners"]), axis=1).max())
+
+
+class Pages:
+    """One run over one or many pages. `phase` is what the window shows; the engine owns the thread it runs in."""
+
+    def __init__(self, folder: Path, text: str, plan: dict, report: dict, everything: bool, progress, wait=time.sleep):
+        self.folder, self.text, self.plan, self.report, self.everything = folder, text, plan, report, everything
+        self.progress, self.wait = progress, wait
+        self.phase = ""
+        self.number, self.written = 1, 0
+        self.swap: dict | None = None
+        self.job: dict = {"state": "idle"}
+        self.rest = self._rest()
+        self.taps: int | None = None
+        self.stopped, self.enough, self.asked = threading.Event(), threading.Event(), threading.Event()
+
+    # --- what is shown
+
+    def _rest(self) -> str:
+        path = self.folder / "rest.txt"
+        return path.read_text().strip() if path.exists() else ""
+
+    def total(self) -> int:
+        on_page = max(1, len(self.text) - len(self.rest))
+        return self.number + (math.ceil(len(self.rest) / on_page) if self.everything else 0)
+
+    def state(self) -> dict:
+        minutes = self.report.get("minutes") or 0
+        this = 0 if self.written >= self.number else minutes * (100 - (self.job.get("percent") or 0)) / 100
+        return {"now": self.number, "total": self.total(), "written": self.written, "rest_characters": len(self.rest),
+                "minutes_left": round(this + minutes * (self.total() - self.number)),
+                "rest_text": self.rest if self.phase in ("swap", "finished") else ""}
+
+    # --- the run
+
+    def run(self) -> None:
+        refused = ""
+        while True:
+            self.phase = "write"
+            try:
+                if not refused:
+                    self._write()
+            except ValueError as error:                   # the new page was moved in the last moment: nothing is written yet
+                if self.number == 1 or isinstance(error, legacy.PlotterError):
+                    raise
+                refused, self.number, self.rest = str(error), self.number - 1, self.text
+                self.job = {"state": "done", "percent": 100}
+            if self.job["state"] != "done" or self.stopped.is_set():
+                self.phase = ""
+                return
+            if not (self.everything and self.rest) or not self._next_page(refused):
+                break
+            refused = ""
+        self.phase = "" if self.stopped.is_set() or not self.everything else "finished"
+        station.show("M70 S4", "M300 K4")
+
+    def _write(self) -> None:
+        self.job = station.write(self.folder / "job.gcode", self._told, self.number, self.total())
+        self._told(self.job)
+        if self.job["state"] == "failed":
+            station.show("M300 K5")
+            raise RuntimeError(self.job.get("error", "writing failed"))
+        photo = station.photograph(self.folder / "written.jpg")
+        cv2.imwrite(str(self.folder / "written.jpg"), photo)
+        if self.job["state"] == "done":
+            self.written = self.number
+            shutil.copy(self.folder / "written.jpg", self.folder / f"written-{self.number}.jpg")
+
+    def _told(self, job: dict) -> None:
+        self.job = dict(job)
+        self.progress(self.job)
+
+    def _next_page(self, refused: str = "") -> bool:
+        """Waits for a person to change the page and lays the rest of the text out on it. False if that was enough."""
+        before = cv2.imread(str(self.folder / "written.jpg"))
+        self.taps = self._taps()                          # `refused` is what was wrong with the page that lies there
+        while True:
+            photo = self._await_page(before, refused)
+            if photo is None:
+                return False
+            self.phase = "look"
+            station.show("M70 S2", "M300 K2")
+            path = self.folder / "bed.jpg"
+            cv2.imwrite(str(path), photo, [cv2.IMWRITE_JPEG_QUALITY, 95])
+            text = self.folder / "text.txt"
+            text.write_text(self.rest)
+            try:
+                report = station.prepare(text, self.folder, photo_path=path, **self.plan)
+            except (ValueError, RuntimeError) as error:
+                if isinstance(error, legacy.PlotterError):
+                    raise
+                refused = str(error)
+                station.show("M300 K5")
+                continue
+            if self._count_down(photo):
+                self.text, self.report, self.rest = self.rest, report, self._rest()
+                self.number += 1
+                self.swap, self.job = None, {"state": "idle"}
+                return True
+            if self.stopped.is_set() or self.enough.is_set():
+                return False
+            refused = ""
+
+    def _taps(self) -> int | None:
+        """The red button on the phone, which stops everything, also while nothing moves."""
+        try:
+            return station.eye().status().get("stop_pressed")
+        except (PhoneError, OSError):
+            return None
+
+    def _over(self) -> bool:
+        taps = self._taps()
+        if taps is not None and self.taps is not None and taps != self.taps:
+            self.stopped.set()
+        return self.stopped.is_set() or self.enough.is_set()
+
+    def _await_page(self, before: np.ndarray, refused: str) -> np.ndarray | None:
+        self.phase = "swap"
+        self.asked.clear()
+        self.swap = {"sees": "unsure", "steady": 0, "steady_needed": STEADY, "ready_in": None, "hint": refused}
+        station.show("M70 S1", f"M117 Page {self.number} of {self.total()}", *([] if refused else ["M300 K1"]))
+        clicks = station.presses()
+        steady, last, reminded = 0, None, time.monotonic()
+        while not self._over():
+            hint = refused
+            try:
+                photo = station.glance(self.folder / "swap.jpg")
+                seen = look(photo, before)
+                what = word(seen)
+            except (PhoneError, OSError) as error:        # the phone may be bumped or unplugged while the page is changed
+                photo, seen, what, hint = None, {}, "unsure", str(error)
+            now = station.presses()
+            if clicks and now and now != clicks:
+                if now[1] > clicks[1]:
+                    self.stopped.set()
+                    break
+                self.asked.set()
+            clicks = now or clicks
+            steady = 0 if what != "new" else steady + 1 if _shift(last, seen) < SHIFT_MM else 1
+            last = seen
+            if refused and what != "new":
+                refused = ""                              # that page has been taken away
+            self.swap = {"sees": what, "steady": steady, "steady_needed": STEADY, "ready_in": None, "hint": hint}
+            # A person who says the page is ready is believed about the page, never about a hand that is still there.
+            if photo is not None and (steady >= STEADY and not refused or self.asked.is_set() and what not in NEVER):
+                return photo
+            if time.monotonic() - reminded > REMIND_S:
+                reminded = time.monotonic()
+                station.show("M300 K1")
+            self.wait(LOOK_AGAIN_S)
+        return None
+
+    def _count_down(self, page: np.ndarray) -> bool:
+        """Five seconds in which a hand, a page that moves or a stop call it off."""
+        self.phase = "starting"
+        camera = Camera.load(station.CAMERA)
+        for left in range(COUNTDOWN_S, 0, -1):
+            began = time.monotonic()
+            self.swap = {**(self.swap or {}), "ready_in": left, "hint": ""}
+            station.show(f"M70 S3 R{left}", "M300 K3")
+            try:
+                photo = station.glance(self.folder / "swap.jpg")
+            except (PhoneError, OSError):
+                return False
+            sees = look(photo, None)["sees"]
+            if sees in NEVER or sees != "page" and not self.asked.is_set() or station.moved(page, photo, camera) > SHIFT_MM:
+                return False
+            self.wait(max(0.0, 1 - (time.monotonic() - began)))
+            if self._over():
+                return False
+        return True

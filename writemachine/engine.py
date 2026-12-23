@@ -3,10 +3,10 @@
   python -m writemachine.engine            listens on http://127.0.0.1:8770
 
   GET  /state          everything the window shows, as JSON
-  GET  /picture/NAME   live, bed, preview, written
+  GET  /picture/NAME   live, bed, preview, written, swap
   POST /do             {"action": "...", ...}; answers at once, the result shows up in /state
 
-One action runs at a time; `stop` always gets through. Only this Mac can reach it, and web pages are turned away.
+One action runs at a time; `stop` always gets through, and `continue` and `finish` while a new page is waited for (docs/PAGES.md). Only this Mac can reach it, and web pages are turned away.
 """
 from __future__ import annotations
 
@@ -20,9 +20,11 @@ from pathlib import Path
 import cv2
 
 from . import daemon, legacy, station
+from .pages import Pages
 from .phone import PhoneError
 
 PORT = 8770
+PICTURES = ("bed", "preview", "written", "swap")
 
 
 class Refused(Exception):
@@ -42,6 +44,8 @@ class Engine:
         self.seen_phone: dict = {"connected": False}
         self.job: dict = {"state": "idle"}
         self.pencil_in = False
+        self.pages: Pages | None = None # the pages being written, or those written last
+        self.laid_out: dict = {}        # how the text was asked to be laid out, for the pages after the first
 
     # --- what the window shows
 
@@ -69,25 +73,28 @@ class Engine:
 
     def stage(self) -> str:
         if self.doing:
-            return self.doing
+            return self.pages.phase or self.doing if self.doing == "write" and self.pages else self.doing
         if not self.seen_plotter["connected"]:
             return "disconnected"
         if not self.seen_plotter["homed"]:
             return "not_homed"
+        if self.pages is not None and self.pages.phase == "finished":
+            return "finished"
         if self.report is not None:
             return "planned"
         return "page" if self.page is not None else "homed"
 
     def state(self) -> dict:
         pictures = {}
-        for name in ("bed", "preview", "written"):
+        for name in PICTURES:
             try:
                 pictures[name] = (self.folder / f"{name}.jpg").stat().st_mtime
             except OSError:                               # not there, or taken away for the next page this very moment
                 pass
         return {"stage": self.stage(), "error": self.error, "said": self.said, "plotter": self.seen_plotter, "phone": self.seen_phone,
                 "calibrated": station.CAMERA.exists(), "pencil": self.pencil(), "lift_speed": station.Pen.load().lift_speed,
-                "page": self.page, "report": self.report, "job": self.job, "pictures": pictures}
+                "page": self.page, "report": self.report, "job": self.job, "pictures": pictures,
+                "pages": self.pages.state() if self.pages else None, "swap": self.pages.swap if self.pages and self.doing else None}
 
     def pencil(self) -> str:
         """none: put it in; set: it is in, try it; learned: where its tip is and when it touches is known."""
@@ -97,14 +104,21 @@ class Engine:
         if name == "live":
             return station.eye().preview_frame()
         path = self.folder / f"{name}.jpg"
-        return path.read_bytes() if name in ("bed", "preview", "written") and path.exists() else None
+        return path.read_bytes() if name in PICTURES and path.exists() else None
 
     # --- what it does
 
     def do(self, ask: dict) -> None:
         action = ask.get("action", "")
         if action == "stop":
+            if self.pages is not None and self.doing == "write":
+                self.pages.stopped.set()
             daemon.ask({"do": "stop"}, timeout=5)
+            return
+        if action in ("continue", "finish"):
+            if self.stage() not in ("swap", "look", "starting"):
+                raise Refused("no page is being waited for")
+            (self.pages.asked if action == "continue" else self.pages.enough).set()
             return
         run = getattr(self, f"_{action}", None) if action in ACTIONS else None
         if run is None:
@@ -114,6 +128,7 @@ class Engine:
         with self.lock:
             if self.doing:
                 raise Refused(f"busy: {self.doing}")
+            self.pages = None
             self.doing, self.error, self.said = action, "", ""
         threading.Thread(target=self._guarded, args=(run, ask), daemon=True).start()
 
@@ -172,22 +187,19 @@ class Engine:
         self.folder.mkdir(parents=True, exist_ok=True)
         text = self.folder / "text.txt"
         text.write_text(ask["text"])
-        height = ask.get("height")
-        self.report = station.prepare(text, self.folder, ask.get("hand", ""), float(ask.get("size", 1)), ask.get("rows", ""),
-                                      int(ask.get("seed", 1)), height)
+        self.laid_out = {"hand": ask.get("hand", ""), "size": float(ask.get("size", 1)), "seed": int(ask.get("seed", 1))}
+        self.report = station.prepare(text, self.folder, rows=ask.get("rows", ""), height=ask.get("height"), **self.laid_out)
 
     def _write(self, ask) -> None:
         # A page takes many minutes; a Mac that falls asleep would leave the pen on the paper until the board lifts it.
         awake = subprocess.Popen(["/usr/bin/caffeinate", "-i"])
+        self.pages = Pages(self.folder, (self.folder / "text.txt").read_text().strip(), self.laid_out, self.report,
+                           ask.get("all") is True, progress=lambda job: setattr(self, "job", job))
+        self.report = None                                # the same page must not be written over
         try:
-            self.job = station.write(self.folder / "job.gcode", progress=lambda job: setattr(self, "job", dict(job)))
+            self.pages.run()
         finally:
             awake.terminate()
-        self.report = None                                # the same page must not be written over
-        if self.job["state"] == "failed":
-            raise RuntimeError(self.job.get("error", "writing failed"))
-        photo = station.photograph(self.folder / "written.jpg")
-        cv2.imwrite(str(self.folder / "written.jpg"), photo)
 
 
 ACTIONS = {"connect", "home", "calibrate", "find", "set_pen", "park", "test_pen", "test_lifts", "plan", "write"}
