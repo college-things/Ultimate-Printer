@@ -180,7 +180,7 @@ def cmd_station(args) -> int:
         elif args.command == "home":
             if not (args.yes or input("Is the plate free from X 205 on? Z goes down there. [yes/no] ").strip().lower() in ("y", "yes")):
                 return 1
-            station.home()
+            station.home(args.pen_out)
             print("homed")
         elif args.command == "set-pen":
             print(f"Z {station.set_pen(args.paper, *_pair(args.at))}: drop the pencil in until it stands on the paper, tighten it. Then: wm park")
@@ -313,7 +313,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("connect", help="open the plotter's port and keep it open"); p.add_argument("--port", default="")
     p.set_defaults(run=cmd_station)
-    p = sub.add_parser("home", help="MOVES: home the axes, Z beside the notebook"); p.add_argument("--yes", action="store_true")
+    p = sub.add_parser("home", help="MOVES: home the axes, Z beside the notebook"); p.add_argument("--yes", action="store_true"); p.add_argument("--pen-out", action="store_true", help="nothing is in the holder")
     p.set_defaults(run=cmd_station)
     p = sub.add_parser("set-pen", help="MOVES: stand over the paper at the height of touch, to fit the pencil")
     p.add_argument("--paper", type=float, required=True, help="height of the page above the plate in mm")

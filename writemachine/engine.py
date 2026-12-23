@@ -149,7 +149,7 @@ class Engine:
         if ask.get("clear") is not True:
             raise Refused("say first that the plate is free on the right")
         self.page = self.report = None
-        station.home()
+        station.home(ask.get("pen_out") is True)
 
     def _calibrate(self, ask) -> None:
         found = station.calibrate()

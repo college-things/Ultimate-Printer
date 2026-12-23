@@ -43,6 +43,8 @@ INKPLOT = Path.home() / "Projects" / "handwriter_ai-plotter" / "build" / "inkplo
 PARK_X = 234.0
 PARK_Z = 25.0
 WRITE_X_MIN = 50.0              # the head's coin pocket reaches to X - 42.4; the left Z motor stands at about -4.5, 18 to 19 mm from the plate
+DIM = 100                       # a photo darker than this, in the middle of its greys, is taken several times
+GIVES = 4.0                     # mm the holder can be pushed up before it stands firm
 SAME_PAPER = 1.0                # a height from the photo this near the touched one is the same notebook, some pages on
 
 
@@ -138,11 +140,15 @@ def _check_firmware() -> None:
         raise legacy.PlotterError(f"the board runs firmware {'.'.join(map(str, version))}: flash firmware/ first")
 
 
-def home() -> None:
+def home(pen_out: bool = False) -> None:
     """MOVES. Up a little, X to the right beside the notebook, the bed back, and only there Z down to its switch.
 
     The plate must be free from X 205 on, and what lies left of that lower than 8 mm. A pencil in the holder comes down on the bare plate there."""
     _check_firmware()
+    pen = Pen.load()
+    if not pen_out and pen.touched_mm is not None and pen.z_offset > GIVES:
+        raise ValueError(f"the pen reaches {pen.z_offset:.1f} mm below the head's lowest place, more than its springs give: "
+                         "take it out before homing")
     send("G91", "G1 Z5 F300", "G90", "G28 X", "G28 Y", "G28 Z")
     if not homed():
         raise legacy.PlotterError("homing failed: see the messages on the plotter")
@@ -190,18 +196,40 @@ def park() -> None:
 def _snap(path: Path) -> np.ndarray:
     """One photo, upright. The light in the room may have changed since the camera was set: then it is set once more."""
     camera = eye()
-    if not camera.status().get("focus_locked"):
+    state = camera.status()
+    if not state.get("focus_locked"):
         camera.lock()                                     # the focus sets the scale: one for all photos
+    # In a dark room each frame takes 0.3 s and the phone hands out one it already had: the bed must be still in that too.
+    time.sleep(min(1.5, 4 * float(state.get("exposure_ms") or 0) / 1000))
     for tries_left in (2, 1, 0):                          # a lamp just switched on may take two
         camera.snapshot(path)
         photo = bed.upright(cv2.imread(str(path)))
         grey = cv2.cvtColor(photo[::16, ::16], cv2.COLOR_BGR2GRAY)
         if not tries_left or np.median(grey) > 40 and np.mean(grey > 250) < 0.12:
-            return photo
+            return _steadied(camera, path, photo) if np.median(grey) < DIM else photo
         try:
             camera.relight()
         except EyeError:                                  # whoever asked sees the photo as it is
             return photo
+
+
+def _steadied(camera, path: Path, photo: np.ndarray, more: int = 5) -> np.ndarray:
+    """A dim photo is grainy, and pale squares drown in that: the mean of several has less of it."""
+    total = photo.astype(np.float32)
+    for _ in range(more):
+        camera.snapshot(path)
+        total += bed.upright(cv2.imread(str(path)))
+    return (total / (more + 1)).round().astype(np.uint8)
+
+
+def _clearer(photo: np.ndarray) -> np.ndarray:
+    """The page evenly lit and what is printed on it four times as strong, in its own colours."""
+    p = photo.astype(np.float32)
+    small = cv2.GaussianBlur(cv2.resize(p, None, fx=1 / 8, fy=1 / 8, interpolation=cv2.INTER_AREA), (0, 0), 3)
+    ground = cv2.resize(small, (p.shape[1], p.shape[0]), interpolation=cv2.INTER_LINEAR)
+    h, w = p.shape[:2]
+    level = max(1.0, float(np.median(p[h // 3:h * 7 // 8, w // 4:w * 3 // 4])))
+    return np.clip((ground + 4 * np.clip(p - ground, -0.15 * ground, 0.15 * ground)) * (170 / level), 0, 255).astype(np.uint8)
 
 
 def photograph(path: str | Path) -> np.ndarray:
@@ -403,14 +431,30 @@ def _settings(folder: Path, touched: bool = False) -> Path:
     return path
 
 
+def _page(folder: Path, photo_path: Path) -> tuple[dict, Path]:
+    """What Inkwell reads on the photo, and the photo it could read: with pale squares or little light, a clearer one."""
+    def read(path: Path) -> dict:
+        _inkplot("page", "--photo", str(path), "--upright", "--camera", str(CAMERA), "--settings", str(_settings(folder)), "--out", str(folder))
+        return json.loads((folder / "page.json").read_text())
+
+    try:
+        return read(photo_path), photo_path
+    except ValueError:
+        photo = cv2.imread(str(photo_path))
+        if photo is None:
+            raise
+        clearer = folder / "clearer.jpg"
+        cv2.imwrite(str(clearer), _clearer(photo), [cv2.IMWRITE_JPEG_QUALITY, 97])
+        return read(clearer), clearer
+
+
 def find_page(folder: Path, photo_path: Path | None = None) -> dict:
     """MOVES unless a photo is given. The page on the bed: height, shape and free rows."""
     folder.mkdir(parents=True, exist_ok=True)
     if photo_path is None:
         photo_path = folder / "bed.jpg"
         photograph(photo_path)
-    _inkplot("page", "--photo", str(photo_path), "--upright", "--camera", str(CAMERA), "--settings", str(_settings(folder)), "--out", str(folder))
-    return json.loads((folder / "page.json").read_text())
+    return _page(folder, photo_path)[0]
 
 
 def prepare(text_path: Path, folder: Path, hand: str = "", size: float = 1.0, rows: str = "", seed: int = 1,
@@ -420,14 +464,15 @@ def prepare(text_path: Path, folder: Path, hand: str = "", size: float = 1.0, ro
     if photo_path is None:
         photo_path = folder / "bed.jpg"
         photograph(photo_path)
+    page, photo_path = _page(folder, photo_path)
     known = Pen.load().touched_mm
-    if height is None and known is not None and abs(find_page(folder, photo_path)["height_mm"] - known) < SAME_PAPER:
+    if height is None and known is not None and abs(page["height_mm"] - known) < SAME_PAPER:
         height = known                                    # the same notebook: touch is ten times surer than the photo
     level = []
     if height is not None:
         # Such paper is taken for level: the photo saw a slope of 1.7 mm on a page that touch found level to 0.3, and the
         # writing came out dark on one side and faint on the other.
-        corners = np.array(find_page(folder, photo_path)["corners_mm"], float)
+        corners = np.array(page["corners_mm"], float)
         for x, y in corners.mean(axis=0) + 0.8 * (corners - corners.mean(axis=0)):
             level += ["--touch", f"{x:.2f},{y:.2f},{height}"]
     ask = ["plan", "--photo", str(photo_path), "--upright", "--camera", str(CAMERA), "--settings", str(_settings(folder, height is not None)),

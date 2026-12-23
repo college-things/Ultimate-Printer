@@ -120,6 +120,7 @@ def test_inkwell_is_told_where_the_tip_is(board, tmp_path, monkeypatch):
     tool = tmp_path / "inkplot"
     tool.write_text("#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = --out ] && out=$2; [ \"$1\" = --text ] && text=$2; shift; done\n"
                     "grep -q fail \"$text\" && { echo 'No page was found.' >&2; exit 3; }\n"
+                    "echo '{\"height_mm\": 5, \"corners_mm\": []}' > $out/page.json\n"
                     f"printf '{PAGE.replace(chr(10), chr(92) + 'n')}' > $out/job.gcode; echo '{{\"strokes\": 1}}' > $out/report.json\n")
     tool.chmod(0o755)
     monkeypatch.setattr(station, "INKPLOT", tool)
@@ -133,6 +134,16 @@ def test_inkwell_is_told_where_the_tip_is(board, tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="No page was found"):
         station.prepare(text, tmp_path / "job", photo_path=tmp_path / "bed.jpg")
     assert moves(board) == []
+
+
+def test_a_pen_that_reaches_too_deep_is_not_driven_into_the_plate(board):
+    pen = station.Pen(z_offset=6.2, touched_mm=1.0)
+    pen.save()
+    with pytest.raises(ValueError, match="take it out"):
+        station.home()
+    assert moves(board) == []
+    station.home(pen_out=True)
+    assert station.homed()
 
 
 def test_a_faster_lift_is_kept_only_if_no_step_was_lost(board):
