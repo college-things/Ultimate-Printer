@@ -23,6 +23,8 @@ elif kind == "writing":                     # letter-sized loops with pen lifts,
         x += 3
 elif kind == "slope":                       # a wavy line over a page that rises 2 mm
     rows += [(50 + k * 0.25, 50 + 2 * math.sin(k / 8), 1 + 2 * k / 400, 40) for k in range(1, 401)]
+elif kind == "lifts":                       # the fastest lifts M203 allows
+    rows += [(50, 50, 12 if k % 2 else 8, 15) for k in range(1, 61)]
 else:
     for _ in range(3000):
         x, y, z, _f = rows[-1]

@@ -59,7 +59,9 @@ class Pen:
         return cls(**json.loads(PEN.read_text())) if PEN.exists() else cls()
 
     def save(self) -> None:
-        PEN.write_text(json.dumps(asdict(self), indent=2) + "\n")
+        new = PEN.with_suffix(".new")                     # swapped in whole: the window reads this file twice a second
+        new.write_text(json.dumps(asdict(self), indent=2) + "\n")
+        new.replace(PEN)
 
     def touch(self, paper_mm: float) -> float:
         return paper_mm + self.z_offset

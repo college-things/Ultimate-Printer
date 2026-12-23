@@ -108,6 +108,25 @@ def test_sleeping_motors_mean_home_is_lost(desk, board):  # noqa: F811
     assert do(desk, action="home", clear=True)["stage"] == "homed"
 
 
+def test_the_state_can_be_read_while_things_are_written(desk):
+    over, preview = threading.Event(), desk.folder / "preview.jpg"
+
+    def write():
+        while not over.is_set():
+            station.Pen().save()
+            preview.write_bytes(b"x")
+            preview.unlink()
+
+    writer = threading.Thread(target=write)
+    writer.start()
+    try:
+        for _ in range(3000):
+            desk.state()
+    finally:
+        over.set()
+        writer.join()
+
+
 def test_web_pages_are_turned_away(desk):
     request = urllib.request.Request(desk.url + "/do", b'{"action": "home", "clear": true}', {"Origin": "https://example.com"})
     with pytest.raises(urllib.error.HTTPError) as refused:

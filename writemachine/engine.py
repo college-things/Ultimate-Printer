@@ -79,7 +79,12 @@ class Engine:
         return "page" if self.page is not None else "homed"
 
     def state(self) -> dict:
-        pictures = {name: path.stat().st_mtime for name in ("bed", "preview", "written") if (path := self.folder / f"{name}.jpg").exists()}
+        pictures = {}
+        for name in ("bed", "preview", "written"):
+            try:
+                pictures[name] = (self.folder / f"{name}.jpg").stat().st_mtime
+            except OSError:                               # not there, or taken away for the next page this very moment
+                pass
         return {"stage": self.stage(), "error": self.error, "said": self.said, "plotter": self.seen_plotter, "phone": self.seen_phone,
                 "calibrated": station.CAMERA.exists(), "pencil": self.pencil(), "lift_speed": station.Pen.load().lift_speed,
                 "page": self.page, "report": self.report, "job": self.job, "pictures": pictures}

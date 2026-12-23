@@ -10,6 +10,7 @@ int main(int argc, char** argv) {
     int stop_after = argc > 1 ? atoi(argv[1]) : 0;          // ask for a stop after this many moves
     PlannerLimits limits = {{160, 160, 800}, {100, 100, 5}, {1000, 1000, 250}, 0.05f};
     planner.init(limits);
+    if (argc > 2) planner.set_z(atof(argv[2]), 250 * atof(argv[2]) / 5);   // as M203 Z does
     std::vector<std::vector<float>> moves;
     float x, y, z, f;
     while (scanf("%f %f %f %f", &x, &y, &z, &f) == 4) moves.push_back({x, y, z, f});

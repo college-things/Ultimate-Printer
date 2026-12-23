@@ -10,3 +10,5 @@ python3 moves.py writing | "$out"
 python3 moves.py slope | "$out"
 python3 moves.py random | "$out"
 python3 moves.py writing | "$out" 700
+python3 moves.py lifts | "$out" 0 5
+python3 moves.py lifts | "$out" 0 15
