@@ -197,6 +197,8 @@ class Engine:
         text.write_text(ask["text"])
         self.laid_out = {"hand": ask.get("hand", ""), "size": float(ask.get("size", 1)), "width": float(ask.get("width", 1)),
                          "lines": float(ask.get("lines", 1)), "seed": int(ask.get("seed", 1))}
+        if ask.get("touches"):                            # the plate and the straps tilt the next page like this one
+            self.laid_out["touches"] = [tuple(float(v) for v in touch) for touch in ask["touches"]]
         self.report = station.prepare(text, self.folder, rows=ask.get("rows", ""), height=ask.get("height"), **self.laid_out)
 
     def _write(self, ask) -> None:

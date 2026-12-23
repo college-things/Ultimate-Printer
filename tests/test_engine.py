@@ -108,6 +108,8 @@ def test_the_layout_asked_for_reaches_every_page(desk, board, monkeypatch):  # n
     do(desk, action="plan", text="hello", hand="handwriting", size=0.7, width=0.8, lines=0.5)
     wanted = {"hand": "handwriting", "size": 0.7, "width": 0.8, "lines": 0.5, "seed": 1}
     assert wanted.items() <= asked[0].items() and desk.laid_out == wanted
+    do(desk, action="plan", text="hello", touches=[[88, 182, 0], [170, 182, 1]])
+    assert asked[1]["touches"] == desk.laid_out["touches"] == [(88, 182, 0), (170, 182, 1)]
 
 
 def test_a_long_pen_goes_on_from_the_height_it_was_left_at(desk, board, monkeypatch):  # noqa: F811
