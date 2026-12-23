@@ -200,6 +200,8 @@ class Engine:
         if ask.get("touches"):                            # the plate and the straps tilt the next page like this one
             self.laid_out["touches"] = [tuple(float(v) for v in touch) for touch in ask["touches"]]
         self.report = station.prepare(text, self.folder, rows=ask.get("rows", ""), height=ask.get("height"), **self.laid_out)
+        if self.report.get("unchecked"):
+            self.said = "the words were not read back: some may be hard to read"
 
     def _write(self, ask) -> None:
         # A page takes many minutes; a Mac that falls asleep would leave the pen on the paper until the board lifts it.

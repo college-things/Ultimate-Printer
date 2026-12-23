@@ -44,6 +44,7 @@ INKPLOT = Path.home() / "Projects" / "handwriter_ai-plotter" / "build" / "inkplo
 PARK_X = 234.0
 PARK_Z = 25.0
 WRITE_X_MIN = 50.0              # the head's coin pocket reaches to X - 42.4; the left Z motor stands at about -4.5, 18 to 19 mm from the plate
+WARMING = 900.0                 # s the Mac may take to get its text recognition ready
 DIM = 100                       # a photo darker than this, in the middle of its greys, is taken several times
 POOR = 60_000                   # ms x ISO of a photo from which the phone's lamp helps; a lit room takes 2000, a dark one 300000
 MIDDLE = np.array([130.0, 110.0])       # where on the bed the skew does nothing; Inkwell counts from the same place
@@ -480,10 +481,10 @@ def learn_pen(result: dict, paper_mm: float | None = None) -> Pen:
 
 # --- a page --------------------------------------------------------------------------------------------------------------
 
-def _inkplot(*arguments: str) -> None:
+def _inkplot(*arguments: str, patience: float = 180) -> None:
     if not INKPLOT.exists():
         raise RuntimeError(f"Inkwell's plotter tool is not built: run Scripts/build-inkplot.sh in {INKPLOT.parents[2]}")
-    said = subprocess.run([str(INKPLOT), *arguments], capture_output=True, text=True, timeout=180)
+    said = subprocess.run([str(INKPLOT), *arguments], capture_output=True, text=True, timeout=patience)
     if said.returncode:
         raise ValueError((said.stderr or said.stdout).strip().splitlines()[-1] if (said.stderr or said.stdout).strip() else "Inkwell failed")
 
@@ -555,10 +556,28 @@ def _plan(command: str, folder: Path, photo_path: Path | None, height: float | N
         heights = ["--height", str(height)]
         for x, y, mm in level(page["corners_mm"], touches or [(0, 0, height)]):
             heights += ["--touch", f"{x:.2f},{y:.2f},{mm:.2f}"]
-    _inkplot(command, "--photo", str(photo_path), "--upright", "--camera", str(CAMERA), "--settings", str(_settings(folder, height is not None)),
-             "--out", str(folder), *ask, *heights)
+    whole = [command, "--photo", str(photo_path), "--upright", "--camera", str(CAMERA), "--settings", str(_settings(folder, height is not None)),
+             "--out", str(folder), *ask, *heights]
+    _inkplot(*whole)
+    report = json.loads((folder / "report.json").read_text())
+    if _unread(report):
+        # The Mac prepares its text recognition anew for a new build or after an update, for minutes. Until then Inkwell
+        # plans without reading its words back, and more of them come out hard to read: paper is worth the wait.
+        try:
+            _inkplot("warm-up", patience=WARMING)
+            _inkplot(*whole)
+            report = json.loads((folder / "report.json").read_text())
+        except (ValueError, subprocess.TimeoutExpired):
+            pass
+    if _unread(report):
+        report["unchecked"] = True
     check(folder / "job.gcode")
-    return json.loads((folder / "report.json").read_text())
+    return report
+
+
+def _unread(report: dict) -> bool:
+    """Whether words were planned that nobody read back."""
+    return report.get("words", 0) > 3 and report.get("words_read") == 0
 
 
 def prepare(text_path: Path, folder: Path, hand: str = "", size: float = 1.0, rows: str = "", seed: int = 1,

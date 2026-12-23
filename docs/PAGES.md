@@ -31,7 +31,7 @@ Rule above all others: from the end of `write` to the end of `starting` nothing 
 
 `POST /do` gains `{"action": "write", "all": true}` (go on until the text ends), `{"action": "continue"}` (the page has been changed, look now) and `{"action": "finish"}` (enough pages; keep the rest of the text). `stop` works in every stage.
 
-`{"action": "plan"}` takes `text`, `hand`, `size`, `width`, `lines`, `seed` and `touches` (places where the paper's height was found by touch, each `[x, y, mm]`); all but the text hold for the pages after the first as well. `{"action": "resume", "still": true}` goes on after the motors slept with a pen in the holder that is too long to home with (`long_pen` in the state), and only when a person has seen that nothing moved the head.
+`{"action": "plan"}` takes `text`, `hand`, `size`, `width`, `lines`, `seed` and `touches` (places where the paper's height was found by touch, each `[x, y, mm]`); all but the text hold for the pages after the first as well. `{"action": "resume", "still": true}` goes on after the motors slept with a pen in the holder that is too long to home with (`long_pen` in the state), and only when a person has seen that nothing moved the head. When the Mac was still preparing its text recognition, the page is planned again once that is ready, which can take minutes; `unchecked` in the report means that the words were not read back even then.
 
 ## Board, firmware 2.0
 

@@ -199,6 +199,22 @@ def test_a_touched_height_is_used_for_the_same_notebook(board, tmp_path, monkeyp
     assert "--height" not in asked[-1] and "--touch" not in asked[-1]
 
 
+@pytest.mark.parametrize("ready", [True, False])
+def test_words_nobody_read_back_are_planned_again(board, tmp_path, monkeypatch, ready):
+    asked = []
+
+    def inkplot(*ask, patience=0):
+        asked.append(ask[0])
+        (tmp_path / "page.json").write_text(json.dumps({"height_mm": 5, "corners_mm": []}))
+        (tmp_path / "job.gcode").write_text(PAGE)
+        (tmp_path / "report.json").write_text(json.dumps({"words": 40, "words_read": 30 if ready and "warm-up" in asked else 0}))
+
+    monkeypatch.setattr(station, "_inkplot", inkplot)
+    report = station.prepare(tmp_path / "t.txt", tmp_path, photo_path=tmp_path / "bed.jpg")
+    assert asked == ["page", "plan", "warm-up", "plan"]
+    assert report.get("unchecked", False) is not ready
+
+
 def test_short_lifts_and_light_strokes_are_only_for_paper_that_was_touched(tmp_path):
     guessed = json.loads(station._settings(tmp_path).read_text())
     touched = json.loads(station._settings(tmp_path, touched=True).read_text())
