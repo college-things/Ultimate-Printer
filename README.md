@@ -53,7 +53,7 @@ Claude can drive the same machine through the MCP server in this folder (`.mcp.j
 
 ### Holding the notebook and the pencil
 
-Two TPU straps run from the plate's back edge over the page's margins to its front edge and hook under it. Nothing may stick out at the sides: the Z motors are 3 to 4 mm away.
+Two TPU straps run from the plate's back edge over the page's margins to its front edge and hook under it. Nothing may stick out at the sides: the Z motors are 18 to 19 mm away.
 
 The pencil floats on two thin leaves and is pressed down by coins. Writing goes 2 mm below the point of touch, so a soft or uneven cover makes no difference. `.venv/bin/python cad/float_holder.py` writes the part and checks that it clears the carriage. It prints on its front; the leaves must come out as single walls.
 

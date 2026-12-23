@@ -50,7 +50,7 @@ def notebook_strap(plate: float = 220.0, plate_thickness: float = 3.0, width: fl
     """A TPU band that holds a notebook on the old plotter's plate: hooked on the back edge, pulled over the page's
     margin, hooked on the front edge. Two are used, one by the fold and one on the outer margin; any thickness fits.
 
-    They run front to back because beside the plate there are only 3 to 4 mm to the Z motors. The band is printed on
+    They run front to back because beside the plate there are only 18 to 19 mm to the Z motors. The band is printed on
     its edge, so its layers run the whole length. It is shorter than the plate by `stretch`, which is 6 to 10 N with 90A TPU, by the height of the notebook.
 
     Under the plate there are about 10 mm to the carriage, but springs stand 8 mm from its corners: the straps go at
