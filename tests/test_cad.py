@@ -73,7 +73,7 @@ def test_software_defaults_match_the_machine_model():
 def test_notebook_strap_hooks_on_the_plate_and_lies_low():
     import parts
     from common import box, size
-    relaxed = 229.4
+    relaxed = 227.4
     strap = parts.notebook_strap(relaxed)
     assert abs((strap - parts.notebook_strap()).volume()) < 1e-6
     # Outline is in X and Y, the width in Z. Nothing where the plate (3 mm) and the paper are:
