@@ -47,6 +47,16 @@ Then for every page:
 .venv/bin/wm stop                            # from another window; or tap the phone's screen
 ```
 
+To write a page again exactly as it was once written by hand, give a photo of it instead of a text:
+
+```sh
+.venv/bin/wm copy photo.jpg --part=0,0,29,15 --at 0,2 --out out/copy   # every stroke in the same place among the squares
+```
+
+`--size 0.7 --width 0.8 --lines 0.5` make `wm note` write small and narrow on every row of squares, as people do in maths.
+
+A notebook may lie a millimetre lower on one side, and the writing goes blank there. Two `test-pen` rows, one on each side, tell; give both to `note` or `copy` as `--touch x,y,mm --touch x,y,mm`.
+
 `wm go` checks every line against the machine's travel before anything moves, and refuses to start before homing.
 
 Claude can drive the same machine through the MCP server in this folder (`.mcp.json`).
@@ -56,6 +66,8 @@ Claude can drive the same machine through the MCP server in this folder (`.mcp.j
 Two TPU straps run from the plate's back edge over the page's margins to its front edge and hook under it. A notebook of 90 sheets is higher than the coin pocket is at Z 0: home first, then lay it. Nothing may stick out at the sides: the Z motors are 18 to 19 mm away.
 
 The pencil floats on two thin leaves and is pressed down by coins. Writing goes `press_mm` in `config/pen.json` below the point of touch, so a soft or uneven cover makes no difference. Both screws have to hold the pencil: with one it slides up under that pressure within a line, and the writing fades. `.venv/bin/python cad/float_holder.py` writes the part and checks that it clears the carriage. It prints on its front; the leaves must come out as single walls.
+
+An old frame is not quite square: here the ink landed 1 mm higher at the left of a page than at the right. `skew` in `config/pen.json` makes up for it: what the tip is off by for every millimetre from the middle of the bed (130, 110), in x for x and y, then in y for x and y. `dx` and `dy` are the pen's place beside the carriage.
 
 The pen reaches about 209 mm down from the plate's back edge and not the first 18. At the left it stops 29 mm from the plate's edge, still under the strap: further on, the pocket for the coins would come near the Z screw.
 

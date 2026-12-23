@@ -175,7 +175,10 @@ def test_a_touched_height_is_used_for_the_same_notebook(board, tmp_path, monkeyp
     station.prepare(tmp_path / "t.txt", tmp_path, photo_path=tmp_path / "bed.jpg")
     assert asked[-1][asked[-1].index("--height") + 1] == "6.0"
     assert [asked[-1][i + 1] for i, word in enumerate(asked[-1]) if word == "--touch"] == \
-        ["65.00,40.00,6.0", "185.00,40.00,6.0", "185.00,200.00,6.0", "65.00,200.00,6.0"]     # level, whatever the photo says
+        ["65.00,40.00,6.00", "185.00,40.00,6.00", "185.00,200.00,6.00", "65.00,200.00,6.00"]     # level, whatever the photo says
+    station.copy(tmp_path / "o.jpg", tmp_path, part="0,1,20,5", photo_path=tmp_path / "bed.jpg", touches=[(80, 100, 5.0), (180, 100, 7.0)])
+    assert asked[-1][0] == "copy" and asked[-1][asked[-1].index("--part") + 1] == "0,1,20,5"
+    assert "65.00,40.00,4.70" in asked[-1] and "185.00,200.00,7.10" in asked[-1]
     height[0] = 9.0                                                     # another notebook
     station.prepare(tmp_path / "t.txt", tmp_path, photo_path=tmp_path / "bed.jpg")
     assert "--height" not in asked[-1] and "--touch" not in asked[-1]
@@ -335,3 +338,23 @@ def test_edges_are_not_believed_with_a_notebook_on_the_plate(plate, monkeypatch)
     monkeypatch.setattr(seeing, "look", lambda photo, camera: {"sees": "empty"})
     assert station.calibrate()["by"] == "edges"
     assert station.PLATE.exists()
+
+
+def test_a_frame_that_is_not_square_is_made_up_for(board):
+    pen = station.Pen(dx=-11, dy=20, skew=[-0.004, 0.004, 0.0085, 0.0])
+    places = np.array([[60.0, 30.0], [200.0, 180.0]])
+    assert np.allclose(pen.tip(pen.sent(places)), places)
+    assert pen.sent([[30.0, 110.0]])[0, 1] == pytest.approx(110 - 20 + 0.85)      # it came out higher there, so it is sent lower
+    box, machine = station.reach(pen), station.plotter()
+    for x in (box["min_x"], box["max_x"]):
+        for y in (box["min_y"], box["max_y"]):
+            sent = pen.sent([x, y])
+            assert station.WRITE_X_MIN - 0.02 <= sent[0] <= machine.x_max + 0.02 and -0.02 <= sent[1] <= machine.y_max + 0.02
+
+
+def test_a_page_touched_twice_may_lie_lower_on_one_side():
+    corners = [[58, 23], [189, 23], [189, 219], [58, 219]]
+    assert np.allclose(station.level(corners, [(100, 150, 1.0)])[:, 2], 1.0)
+    left, right = station.level(corners, [(96, 168, 0.3), (154, 168, 1.3)])[:2]
+    assert left[2] < 0.1 and right[2] > 1.6
+    assert -0.7 <= left[2] and right[2] <= 2.3                                     # never far past what was touched

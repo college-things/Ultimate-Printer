@@ -197,9 +197,15 @@ def cmd_station(args) -> int:
                 print(station.learn_pen(result, args.paper))
         elif args.command == "test-lifts":
             print(json.dumps(station.test_lifts(args.speed)))
+        elif args.command == "copy":
+            report = station.copy(Path(args.original), Path(args.out), args.part, args.at, args.seed, args.height,
+                                  Path(args.photo) if args.photo else None, _touches(args.touch))
+            print(json.dumps(report, indent=2, ensure_ascii=False))
+            print(f"Look at {Path(args.out) / 'preview.jpg'}, then: wm go {Path(args.out) / 'job.gcode'}")
         elif args.command == "note":
             photo = Path(args.photo) if args.photo else None
-            report = station.prepare(Path(args.text), Path(args.out), args.hand, args.size, args.rows, args.seed, args.height, photo_path=photo)
+            report = station.prepare(Path(args.text), Path(args.out), args.hand, args.size, args.rows, args.seed, args.height, photo, args.width, args.lines,
+                                     _touches(args.touch))
             print(json.dumps(report, indent=2, ensure_ascii=False))
             print(f"Look at {Path(args.out) / 'preview.jpg'}, then: wm go {Path(args.out) / 'job.gcode'}")
         elif args.command == "go":
@@ -233,6 +239,13 @@ def cmd_undo(args) -> int:
     profile.save(args.profile)
     print(f"undone: {record['reason']} ({', '.join(record['before'])})")
     return 0
+
+
+def _touches(texts: list[str] | None) -> list[tuple[float, ...]]:
+    touches = [tuple(float(v) for v in text.split(",")) for text in texts or []]
+    if any(len(t) != 3 for t in touches):
+        raise ValueError("--touch wants x,y,mm")
+    return touches
 
 
 def cmd_write(args) -> int:
@@ -328,11 +341,24 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(run=cmd_station)
     p = sub.add_parser("test-lifts", help="MOVES: tries a faster lift beside the notebook and keeps it if no step was lost")
     p.add_argument("--speed", type=float, default=10, help="mm/s, 5 to 15"); p.set_defaults(run=cmd_station)
+
+    def paper(p) -> None:
+        p.add_argument("--touch", action="append", help="x,y,mm: where the paper was touched and how high it is; two or more tell its slope")
+        p.add_argument("--photo", default="", help="an upright photo to use in place of the phone"); p.set_defaults(run=cmd_station)
+
     p = sub.add_parser("note", help="MOVES: text file to a ready program for the page that lies on the bed, with a preview")
     p.add_argument("text"); p.add_argument("--out", default="out/note"); p.add_argument("--hand", default="")
     p.add_argument("--size", type=float, default=1.0); p.add_argument("--rows", default="", help="such as 4-20")
     p.add_argument("--seed", type=int, default=1); p.add_argument("--height", type=float, default=None, help="measured height of the page, mm")
-    p.add_argument("--photo", default="", help="an upright photo to use in place of the phone"); p.set_defaults(run=cmd_station)
+    p.add_argument("--width", type=float, default=1.0, help="letters this much narrower or wider, 0.6 to 1.4")
+    p.add_argument("--lines", type=float, default=1.0, help="0.5 writes on every row of squares in place of every second")
+    paper(p)
+    p = sub.add_parser("copy", help="MOVES: a photo of a written squared page to a program that writes it again, square for square")
+    p.add_argument("original"); p.add_argument("--out", default="out/copy"); p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--part", default="", help="left,top,right,bottom of the piece to copy, in squares")
+    p.add_argument("--at", default="", help="column,row of the page on the bed that its corner comes to")
+    p.add_argument("--height", type=float, default=None, help="measured height of the page, mm")
+    paper(p)
     p = sub.add_parser("go", help="MOVES, PEN DOWN: write one prepared page"); p.add_argument("gcode"); p.set_defaults(run=cmd_station)
     p = sub.add_parser("stop", help="stop writing and lift the pen"); p.set_defaults(run=cmd_station)
     p = sub.add_parser("turn", help="G-code for one page turn")

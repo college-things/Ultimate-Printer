@@ -20,7 +20,7 @@ import shutil
 import subprocess
 import sys
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import cv2
@@ -45,6 +45,7 @@ PARK_X = 234.0
 PARK_Z = 25.0
 WRITE_X_MIN = 50.0              # the head's coin pocket reaches to X - 42.4; the left Z motor stands at about -4.5, 18 to 19 mm from the plate
 DIM = 100                       # a photo darker than this, in the middle of its greys, is taken several times
+MIDDLE = np.array([130.0, 110.0])       # where on the bed the skew does nothing; Inkwell counts from the same place
 GIVES = 4.0                     # mm the holder can be pushed up before it stands firm
 SAME_PAPER = 1.0                # a height from the photo this near the touched one is the same notebook, some pages on
 
@@ -61,6 +62,8 @@ class Pen:
     lift_speed: float = 5.0         # mm/s; `test_lifts` raises it once the motors have shown they can
     touched_mm: float | None = None # height of the paper the test marks were drawn on
     realism: float = 1.0            # 0: every stroke pressed alike; 1: as a hand presses, light at the ends of strokes
+    # An old frame is never quite square. What the tip is off by, per mm from MIDDLE: in x for x and y, in y for x and y.
+    skew: list[float] = field(default_factory=lambda: [0.0] * 4)
 
     @classmethod
     def load(cls) -> "Pen":
@@ -70,6 +73,16 @@ class Pen:
         new = PEN.with_suffix(".new")                     # swapped in whole: the window reads this file twice a second
         new.write_text(json.dumps(asdict(self), indent=2) + "\n")
         new.replace(PEN)
+
+    def sent(self, tip: np.ndarray) -> np.ndarray:
+        """Where the machine is sent for the tip to come to places on the bed."""
+        tip = np.asarray(tip, float)
+        return tip - [self.dx, self.dy] - (tip - MIDDLE) @ np.reshape(self.skew, (2, 2)).T
+
+    def tip(self, sent: np.ndarray) -> np.ndarray:
+        """Where the tip is with the machine at these positions."""
+        turn = np.eye(2) - np.reshape(self.skew, (2, 2))
+        return MIDDLE + (np.asarray(sent, float) + [self.dx, self.dy] - MIDDLE) @ np.linalg.inv(turn).T
 
     def touch(self, paper_mm: float) -> float:
         return paper_mm + self.z_offset
@@ -305,12 +318,13 @@ def calibrate() -> dict:
 def reach(pen: Pen) -> dict:
     """Where the tip can go, in the camera's millimetres."""
     machine = plotter()
-    return {"min_x": WRITE_X_MIN + pen.dx, "max_x": machine.x_max + pen.dx, "min_y": pen.dy, "max_y": machine.y_max + pen.dy}
+    (a, b), (c, d) = (pen.tip([[x, 0], [x, machine.y_max]]) for x in (WRITE_X_MIN, machine.x_max))
+    return {"min_x": max(a[0], b[0]), "max_x": min(c[0], d[0]), "min_y": max(a[1], c[1]), "max_y": min(b[1], d[1])}
 
 
 def _to_machine(points: np.ndarray, pen: Pen) -> np.ndarray:
     """Tip positions on the bed to positions for G-code, refused if the machine cannot go there."""
-    at = np.asarray(points, float) - [pen.dx, pen.dy]
+    at = pen.sent(points)
     machine = plotter()
     if (at < [WRITE_X_MIN, 0]).any() or (at > [machine.x_max, machine.y_max]).any():
         raise legacy.PlotterError("the pen cannot reach that place")
@@ -433,7 +447,7 @@ def _settings(folder: Path, touched: bool = False) -> Path:
     much for short lifts, and for the ends of strokes, which a hand presses by only 0.2 mm; so both are used only on paper
     whose height was found by touch."""
     pen, machine, path = Pen.load(), plotter(), folder / "settings.json"
-    path.write_text(json.dumps({"pen_offset_x": pen.dx, "pen_offset_y": pen.dy, "z_offset": pen.z_offset, "pen_up_mm": pen.lift_mm,
+    path.write_text(json.dumps({"pen_offset_x": pen.dx, "pen_offset_y": pen.dy, "skew": pen.skew, "z_offset": pen.z_offset, "pen_up_mm": pen.lift_mm,
                                 "pen_hop_mm": min(pen.hop_mm, pen.lift_mm) if touched else pen.lift_mm,
                                 "lift_speed": pen.lift_speed, "realism": pen.realism if touched else 0,
                                 "pen_down_mm": -pen.press_mm, "travel_feed": machine.travel_feed, "reach": reach(pen)}, indent=2))
@@ -466,33 +480,59 @@ def find_page(folder: Path, photo_path: Path | None = None) -> dict:
     return _page(folder, photo_path)[0]
 
 
-def prepare(text_path: Path, folder: Path, hand: str = "", size: float = 1.0, rows: str = "", seed: int = 1,
-            height: float | None = None, photo_path: Path | None = None, width: float = 1.0, lines: float = 1.0) -> dict:
-    """MOVES unless a photo is given. Text to checked G-code for the page that is on the bed now, with a preview."""
+def level(corners: np.ndarray, touches: list) -> np.ndarray:
+    """Heights near the corners of a page as x, y, mm: level if it was touched in one place, else a plane through the touches.
+    A notebook that lies a millimetre lower on one side comes out blank there."""
+    corners, touches = np.asarray(corners, float), np.asarray(touches, float)
+    middle, at = touches.mean(axis=0), corners.mean(axis=0) + 0.8 * (corners - corners.mean(axis=0))
+    slope = np.linalg.lstsq(touches[:, :2] - middle[:2], touches[:, 2] - middle[2], rcond=None)[0] if len(touches) > 1 else np.zeros(2)
+    heights = np.clip(middle[2] + (at - middle[:2]) @ slope, touches[:, 2].min() - 1, touches[:, 2].max() + 1)
+    return np.c_[at, heights]
+
+
+def _plan(command: str, folder: Path, photo_path: Path | None, height: float | None, touches: list | None, *ask: str) -> dict:
+    """Has Inkwell plan writing for the page on the bed, over the paper's height as it is known best."""
     folder.mkdir(parents=True, exist_ok=True)
     if photo_path is None:
         photo_path = folder / "bed.jpg"
         photograph(photo_path)
     page, photo_path = _page(folder, photo_path)
     known = Pen.load().touched_mm
-    if height is None and known is not None and abs(page["height_mm"] - known) < SAME_PAPER:
+    if touches:
+        height = float(np.mean([t[2] for t in touches]))
+    elif height is None and known is not None and abs(page["height_mm"] - known) < SAME_PAPER:
         height = known                                    # the same notebook: touch is ten times surer than the photo
-    level = []
+    heights = []
     if height is not None:
-        # Such paper is taken for level: the photo saw a slope of 1.7 mm on a page that touch found level to 0.3, and the
-        # writing came out dark on one side and faint on the other.
-        corners = np.array(page["corners_mm"], float)
-        for x, y in corners.mean(axis=0) + 0.8 * (corners - corners.mean(axis=0)):
-            level += ["--touch", f"{x:.2f},{y:.2f},{height}"]
-    ask = ["plan", "--photo", str(photo_path), "--upright", "--camera", str(CAMERA), "--settings", str(_settings(folder, height is not None)),
-           "--text", str(text_path), "--size", str(size), "--seed", str(seed), "--out", str(folder)]
-    for name, value in (("--hand", hand), ("--rows", rows), ("--height", height), ("--width", width if width != 1 else None),
-                        ("--lines", lines if lines != 1 else None)):
-        if value not in ("", None):
-            ask += [name, str(value)]
-    _inkplot(*ask, *level)
+        # Such paper is taken for level unless touch says otherwise: the photo saw a slope of 1.7 mm on a page that touch
+        # found level to 0.3, and the writing came out dark on one side and faint on the other.
+        heights = ["--height", str(height)]
+        for x, y, mm in level(page["corners_mm"], touches or [(0, 0, height)]):
+            heights += ["--touch", f"{x:.2f},{y:.2f},{mm:.2f}"]
+    _inkplot(command, "--photo", str(photo_path), "--upright", "--camera", str(CAMERA), "--settings", str(_settings(folder, height is not None)),
+             "--out", str(folder), *ask, *heights)
     check(folder / "job.gcode")
     return json.loads((folder / "report.json").read_text())
+
+
+def prepare(text_path: Path, folder: Path, hand: str = "", size: float = 1.0, rows: str = "", seed: int = 1,
+            height: float | None = None, photo_path: Path | None = None, width: float = 1.0, lines: float = 1.0,
+            touches: list | None = None) -> dict:
+    """MOVES unless a photo is given. Text to checked G-code for the page that is on the bed now, with a preview.
+    `touches` are places where the paper's height was found by touch, each x, y, mm."""
+    ask = ["--text", str(text_path), "--size", str(size), "--seed", str(seed)]
+    for name, value in (("--hand", hand), ("--rows", rows), ("--width", width if width != 1 else ""), ("--lines", lines if lines != 1 else "")):
+        if value != "":
+            ask += [name, str(value)]
+    return _plan("plan", folder, photo_path, height, touches, *ask)
+
+
+def copy(original: Path, folder: Path, part: str = "", at: str = "", seed: int = 1, height: float | None = None,
+         photo_path: Path | None = None, touches: list | None = None) -> dict:
+    """MOVES unless a photo is given. The writing on a photo of a squared page to G-code for the page on the bed, square for
+    square. `part` is left,top,right,bottom in squares of the original, `at` the column,row its corner comes to."""
+    ask = ["--original", str(original), "--seed", str(seed)] + (["--part", part] if part else []) + (["--at", at] if at else [])
+    return _plan("copy", folder, photo_path, height, touches, *ask)
 
 
 def check(gcode_path: Path) -> list[str]:
