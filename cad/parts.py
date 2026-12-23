@@ -46,13 +46,18 @@ def rod_clamp(axis_height: float = 14.0) -> Manifold:
     return part
 
 
-def notebook_strap(length: float = 227.4, plate_thickness: float = 3.0, width: float = 8.0, thickness: float = 1.2) -> Manifold:
+# Sheets in the notebook: length between the hooks, and how many notches on the tab tell the pair apart. A notebook folded
+# cover to back is taken as 0.1 mm a sheet and 0.5 for the covers; the strap is about 1 % shorter than its way over it.
+STRAPS = {22: (218.4, 1), 40: (220.4, 2), 60: (223.4, 3), 90: (227.4, 4)}
+
+
+def notebook_strap(length: float = 227.4, marks: int = 0, plate_thickness: float = 3.0, width: float = 8.0, thickness: float = 1.2) -> Manifold:
     """A TPU band that holds a notebook on the old plotter's plate: hooked on the back edge, pulled over the page's
     margin, hooked on the front edge. Two are used, one by the fold and one on the outer margin; any thickness fits.
 
     They run front to back because beside the plate there are only 18 to 19 mm to the Z motors. The band is printed on
     its edge, so its layers run the whole length. `length` is between the hooks, lying loose. The first pair was 213.4,
-    for a plate of 220, and in 90A TPU could not be pulled over both edges; these are 14 mm longer.
+    for a plate of 220, and in 90A TPU could not be pulled over both edges. `STRAPS` has a length for each thickness of notebook.
 
     Under the plate there are about 10 mm to the carriage, but springs stand 8 mm from its corners: the straps go at
     X 30 or more and X 220 or less on the machine."""
@@ -69,6 +74,10 @@ def notebook_strap(length: float = 227.4, plate_thickness: float = 3.0, width: f
         hook = [(a, low - under), (b, low - under + 0.8), (b, low + 0.5), (edge, low), (a, low)]
         band += CrossSection([hook if out < 0 else hook[::-1]])
     band += CrossSection([[(long, low - under), (long + 14, low - under - 2), (long + 14, low - under), (long + wall, low + 1.5), (long, low + 1.5)]])   # a tab to pull
+    for k in range(marks):                               # notches in the tab's upper face
+        x = long + 5.0 + 2.6 * k
+        y = low + 1.5 - (x - long - wall) * (under + 1.5) / (14 - wall)
+        band -= CrossSection([[(x - 0.8, y + 1.0), (x, y - 1.0), (x + 0.8, y + 1.0)]])
     return band.extrude(width)
 
 
@@ -229,7 +238,8 @@ def head_adapter(width: float = 106.0, height: float = 52.0) -> Manifold:
 # name: (how many, the solid, which model axis points up on the printer, what it is for)
 def catalogue() -> dict[str, tuple[int, Manifold, str, str]]:
     return {
-        "notebook_strap": (2, notebook_strap(), "z", "TPU: holds a notebook on the old plotter's plate, over its margins"),
+        **{f"notebook_strap_{sheets}": (2, notebook_strap(length, marks), "z", f"TPU: holds a notebook of {sheets} sheets on the old plotter's plate, over its margins")
+           for sheets, (length, marks) in STRAPS.items()},
         "rod_clamp": (4, rod_clamp(), "y", "Y rods on the front and back cross members"),
         "rod_socket_low": (2, rod_socket(False), "z", "foot of each Z rod, on the middle cross member"),
         "rod_socket_top": (2, rod_socket(True), "z", "top of each Z rod, under the top beam"),

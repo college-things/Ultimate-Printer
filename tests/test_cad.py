@@ -70,12 +70,16 @@ def test_software_defaults_match_the_machine_model():
     assert n.top_y <= Limits().y_max
 
 
-def test_notebook_strap_hooks_on_the_plate_and_lies_low():
+@pytest.mark.parametrize("sheets", [22, 40, 60, 90])
+def test_notebook_strap_hooks_on_the_plate_and_lies_low(sheets):
     import parts
     from common import box, size
-    relaxed = 227.4
-    strap = parts.notebook_strap(relaxed)
-    assert abs((strap - parts.notebook_strap()).volume()) < 1e-6
+    relaxed, marks = parts.STRAPS[sheets]
+    strap = parts.notebook_strap(relaxed, marks)
+    assert len(strap.decompose()) == 1
+    # Tight on its notebook, but not so tight that it cannot be pulled over the edge.
+    way = 206.4 + 2 * np.hypot(6.8, 0.5 + 0.1 * sheets)
+    assert 0.005 < way / relaxed - 1 < 0.02 and (way + 4.5) / relaxed - 1 < 0.04
     # Outline is in X and Y, the width in Z. Nothing where the plate (3 mm) and the paper are:
     assert (strap ^ box(4.6, relaxed - 4.6, -3.0, -0.01, -1, 9)).volume() < 1e-6
     # but something under the plate at both ends, and only 1.2 mm above the paper for the pencil to pass over.

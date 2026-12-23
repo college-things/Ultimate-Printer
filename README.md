@@ -19,7 +19,7 @@ It joins three projects: the plotter and its firmware from [Pen-Plotter](https:/
 | Engine (`writemachine/station.py`) | Tested against a stand-in for the board, and with Inkwell on a real photo. |
 | Inkwell's G-code for the page on the bed | Works on photos from the phone: finds the page, its height (to about 1 mm) and its free rows, and writes a checked program in about 3 s. Squared paper only. |
 | Head with a floating pencil (`cad/float_holder.py`) | Rebuilt on the old head's own base and switch arm, and laid over a photo of the real one. To be printed. The first print was a mirror image, with a peg too thick for the bore: do not use it. |
-| Notebook straps (`cad/parts.py`) | Thickened for soft TPU (90A) and printed. Not yet tried on the notebook. |
+| Notebook straps (`cad/parts.py`) | The first pair was too short. Four lengths now, for notebooks of 22, 40, 60 and 90 sheets, told apart by 1 to 4 notches on the tab; `cad/strap_plates.py` lays them out for the printer. To be printed. |
 | Writing | **Nothing has been written on paper yet.** |
 
 The plan for joining all of it into one app is in [SYSTEM.md](SYSTEM.md) (in Russian).
@@ -53,7 +53,7 @@ Claude can drive the same machine through the MCP server in this folder (`.mcp.j
 
 ### Holding the notebook and the pencil
 
-Two TPU straps run from the plate's back edge over the page's margins to its front edge and hook under it. Nothing may stick out at the sides: the Z motors are 18 to 19 mm away.
+Two TPU straps run from the plate's back edge over the page's margins to its front edge and hook under it. A notebook of 90 sheets is higher than the coin pocket is at Z 0: home first, then lay it. Nothing may stick out at the sides: the Z motors are 18 to 19 mm away.
 
 The pencil floats on two thin leaves and is pressed down by coins. Writing goes 2 mm below the point of touch, so a soft or uneven cover makes no difference. `.venv/bin/python cad/float_holder.py` writes the part and checks that it clears the carriage. It prints on its front; the leaves must come out as single walls.
 
