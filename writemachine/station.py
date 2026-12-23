@@ -3,7 +3,7 @@
   prepare   photograph the bed; Inkwell finds the page, its height and free rows, and fits the G-code to it
   write     send the G-code; photograph the result
 
-and what has to be done once: `home`, `calibrate` (empty plate), `set_pen`, then `test_strokes` and `learn_pen`, which
+and what has to be done once: `home`, `calibrate` (the first time with an empty plate), `set_pen`, then `test_strokes` and `learn_pen`, which
 find where the tip really is and how high the paper lies from a few pencil marks.
 
 Only `home`, `set_pen`, `park`, `photograph`, `test_strokes` and `write` move the machine.
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -32,6 +33,8 @@ from .registration import Camera, apply_homography
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "out"
 CAMERA = ROOT / "config" / "camera.json"
+PLATE = CAMERA.with_name("plate.jpg")          # the empty plate, with its map beside it: its scratches tell where it is
+PLATE_SQUARE = 0.6              # mm; edges that come out worse than this were not the edges of the empty plate
 PLOTTER = ROOT / "config" / "old_plotter.json"
 PEN = ROOT / "config" / "pen.json"
 INKPLOT = Path.home() / "Projects" / "handwriter_ai-plotter" / "build" / "inkplot" / "inkplot"
@@ -240,11 +243,26 @@ def release() -> None:
 
 
 def calibrate() -> dict:
-    """MOVES. The camera's map, from a photo of the empty plate."""
-    photo = photograph(OUT / "plate.jpg")
-    camera, off = bed.calibrate_from_plate(photo)
+    """MOVES. The camera's map: by the scratches on the plate, also with a notebook on it, if they are known from an
+    earlier photo of the empty plate; else from its edges, and then this photo is the one to know them by."""
+    photo = photograph(OUT / "now.jpg")
+    try:
+        if not PLATE.exists():
+            raise ValueError("the plate is not known yet")
+        camera, off = bed.calibrate_from_known(photo, cv2.imread(str(PLATE)), Camera.load(PLATE.with_suffix(".json")))
+        by = "scratches"
+    except ValueError as unknown:
+        try:
+            camera, off = bed.calibrate_from_plate(photo)
+        except ValueError:
+            off = np.inf
+        if off > PLATE_SQUARE:
+            raise ValueError(f"the camera could not be calibrated ({unknown}): take everything off the plate and try again")
+        shutil.copy(OUT / "now.jpg", PLATE)
+        camera.save(PLATE.with_suffix(".json"))
+        by = "edges"
     camera.save(CAMERA)
-    return {"plate_off_square_mm": round(off, 2), "lens_height_mm": round(camera.height_mm)}
+    return {"plate_off_square_mm": round(off, 2), "lens_height_mm": round(camera.height_mm), "by": by}
 
 
 def reach(pen: Pen) -> dict:

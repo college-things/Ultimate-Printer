@@ -106,16 +106,61 @@ def find_plate(photo: np.ndarray, small: int = 1000) -> np.ndarray:
 
 def calibrate_from_plate(photo: np.ndarray, plate: Plate = Plate()) -> tuple[Camera, float]:
     """The camera's map from one photo of the bare plate, and how far from square the plate came out, in mm."""
-    corners = find_plate(photo)
+    return _camera_from(find_plate(photo), photo.shape, plate)
+
+
+def _camera_from(corners: np.ndarray, shape: tuple, plate: Plate) -> tuple[Camera, float]:
     to_bed = fit_homography(corners, plate.corners())
     pixels_per_mm = float(np.mean(np.linalg.norm(np.roll(corners, -1, axis=0) - corners, axis=1))) / plate.size
-    focal = float(np.hypot(*photo.shape[:2])) * PHOTO_FOCAL_35MM / 43.27
-    middle = np.array([[photo.shape[1] / 2, photo.shape[0] / 2]])
+    focal = float(np.hypot(*shape[:2])) * PHOTO_FOCAL_35MM / 43.27
+    middle = np.array([[shape[1] / 2, shape[0] / 2]])
     centre = apply_homography(to_bed, middle)[0]
     # Four points always fit a homography, so the check is the plate's diagonals in a plain scaled view.
     diagonals = np.linalg.norm(corners[[0, 1]] - corners[[2, 3]], axis=1) / pixels_per_mm
     return Camera(to_bed, height_mm=focal / pixels_per_mm, centre=(float(centre[0]), float(centre[1])), bed_y_at_photo=0.0), \
         float(abs(diagonals[0] - diagonals[1]))
+
+
+def calibrate_from_known(photo: np.ndarray, known: np.ndarray, known_camera: Camera, plate: Plate = Plate(),
+                         small: int = 2000) -> tuple[Camera, float]:
+    """The camera's map while something lies on the plate, by the scratches and stains that still show around it. `known`
+    is a photo of the empty plate with its map. Also says by how many mm the matched places miss each other."""
+    def places(picture, camera):
+        scale = small / max(picture.shape[:2])
+        grey = cv2.cvtColor(cv2.resize(picture, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+        grey = cv2.createCLAHE(4, (12, 12)).apply(grey)   # the light may be quite another one
+        mask = None
+        if camera is not None:                            # only the plate: the frame around it stands higher or lower
+            y, x = np.mgrid[:grey.shape[0], :grey.shape[1]]
+            at = camera.machine(np.stack([(x + 0.5) / scale, (y + 0.5) / scale], axis=-1))
+            (l, b), (r, f) = plate.corners()[0], plate.corners()[2]
+            mask = ((at[..., 0] > l + 1) & (at[..., 0] < r - 1) & (at[..., 1] > b + 1) & (at[..., 1] < f - 1)).astype(np.uint8)
+        points, signs = cv2.SIFT_create(12000, contrastThreshold=0.02).detectAndCompute(grey, mask)
+        return (np.array([p.pt for p in points]) + 0.5) / scale, signs
+
+    here, here_signs = places(photo, None)
+    there, there_signs = places(known, known_camera)
+    # The squares of a page are all alike and match anything. A knock moves the phone by a few mm: what lies further from
+    # its old place on the photo is no match, and one place answers to one only.
+    nearest = {}
+    for first, second in cv2.BFMatcher().knnMatch(here_signs, there_signs, k=2):
+        apart = np.linalg.norm(here[first.queryIdx] - there[first.trainIdx])
+        if first.distance < 0.85 * second.distance and apart < 0.04 * max(photo.shape[:2]):
+            if first.trainIdx not in nearest or first.distance < nearest[first.trainIdx].distance:
+                nearest[first.trainIdx] = first
+    pairs = list(nearest.values())
+    if len(pairs) < 30:
+        raise ValueError("too little of the bed plate can be seen: take everything off it and calibrate again")
+    a = here[[p.queryIdx for p in pairs]]
+    b = known_camera.machine(there[[p.trainIdx for p in pairs]])
+    to_bed, good = cv2.findHomography(a, b, cv2.RANSAC, 0.5, maxIters=20000, confidence=0.999)
+    good = good.ravel().astype(bool) if to_bed is not None else np.zeros(len(a), bool)
+    spread = np.ptp(b[good], axis=0) if good.any() else np.zeros(2)
+    if good.sum() < 25 or spread.min() < 0.7 * plate.size:
+        raise ValueError("too little of the bed plate can be seen: take everything off it and calibrate again")
+    miss = float(np.sqrt(np.mean(np.sum((apply_homography(to_bed, a[good]) - b[good]) ** 2, axis=1))))
+    corners = apply_homography(np.linalg.inv(to_bed), plate.corners())
+    return _camera_from(corners, photo.shape, plate)[0], miss
 
 
 def find_paper(photo: np.ndarray, camera: Camera, plate: Plate = Plate(), small: int = 1400) -> np.ndarray | None:
