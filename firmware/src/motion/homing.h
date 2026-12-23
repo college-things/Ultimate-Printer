@@ -25,6 +25,9 @@ public:
     bool isHomedY() const { return _is_homed_y; } // Added getter
     bool isHomedZ() const { return _is_homed_z; } // Added getter
 
+    bool homing_now = false;
+    bool broken_off = false;            // the button was held: the axes that are left are not homed
+
 private:
     bool _is_homed_x;
     bool _is_homed_y;

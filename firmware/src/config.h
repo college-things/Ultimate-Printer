@@ -8,10 +8,7 @@
 //===========================================================================
 //                               VERSION INFO
 //===========================================================================
-#define FIRMWARE_VERSION_MAJOR  1
-#define FIRMWARE_VERSION_MINOR  6
-#define FIRMWARE_VERSION_PATCH  1
-#define FIRMWARE_VERSION_STRING "1.6.1"
+#include "version.h"
 #define BOARD_TYPE              "MKS_Gen_v1.4"
 
 //===========================================================================

@@ -27,7 +27,7 @@ Rule above all others: from the end of `write` to the end of `starting` nothing 
 "swap":  {"sees": "same", "steady": 1, "steady_needed": 3, "ready_in": null, "hint": ""}
 ```
 
-`pages` and `swap` are null when they do not apply. `rest_text` is the text still to be written, given while waiting and when finished early. Picture `swap` is the newest photo while waiting. `total` is an estimate until the last page. `sees` is one of `same`, `hand`, `empty`, `new`, `full`, `crooked`, `dark`, `unsure`. `ready_in` counts seconds down during `starting`. `stage` takes the new values `swap`, `look`, `starting`, `finished`.
+`pages` and `swap` are null when they do not apply. `rest_text` is the text still to be written, given whenever nothing is being written. Picture `swap` is the newest photo while waiting. `total` is an estimate until the last page. `sees` is one of `same`, `hand`, `empty`, `new`, `full`, `crooked`, `dark`, `unsure`. `ready_in` counts seconds down during `starting`. `stage` takes the new values `swap`, `look`, `starting`, `finished`.
 
 `POST /do` gains `{"action": "write", "all": true}` (go on until the text ends), `{"action": "continue"}` (the page has been changed, look now) and `{"action": "finish"}` (enough pages; keep the rest of the text). `stop` works in every stage.
 
@@ -42,7 +42,7 @@ Everything 1.6.1 does stays as it is. New, all answered with `ok` at once, also 
 | `M70 S<n>` | the screen: 0 automatic, 1 swap the page, 2 looking, 3 countdown (`R<seconds>`), 4 finished |
 | `M300 S<hertz> P<ms>` | a tone, played while moves run on; `M300 K<n>` plays melody n: 1 swap, 2 seen, 3 tick, 4 finished, 5 trouble |
 | `M71` | `button:<clicks> stop:<stops>`: both only ever grow, so a press is never missed |
-| `M108` | after a stop with the button: moves are allowed again |
+| `M108` | after a stop with the button: moves are allowed again, once the computer has been told of it (a refused line, or `M71`) |
 
 A long press while the machine writes stops it as `M410` does, lifts the pen to the height `M810` was given, and from then on every move is refused with `error:stopped by button` until `M108`. A click on the swap screen counts as a click for `M71`. The 1.6.1 stream protocol (one `ok` for each line) must hold in every one of these cases.
 

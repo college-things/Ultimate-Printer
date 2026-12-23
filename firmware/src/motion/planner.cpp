@@ -153,7 +153,9 @@ uint16_t Planner::tick(uint8_t& step_bits, uint8_t& dir_bits) {
     step_bits = 0;
     Block* b = _current;
     if (!b) {
-        if (_stopping) { _tail = _head; _speed_out = 0; return 2000; }
+        // A stop that comes at speed goes on braking through the short pieces that follow; at a corner, a lift, or once it
+        // is slow, the rest is forgotten.
+        if (_stopping && (_head == _tail || _speed_out < 3.0f || _blocks[_tail].entry <= 0)) { _tail = _head; _speed_out = 0; return 2000; }
         if (_head == _tail) { _released = false; _speed_out = 0; return 2000; }
         if (!_released && queued() < 6) return 2000;
         _released = true;
@@ -183,7 +185,11 @@ uint16_t Planner::tick(uint8_t& step_bits, uint8_t& dir_bits) {
     }
     _done++;
     _since += _interval;
-    if (_done >= b->events) { _current = nullptr; return _interval; }
+    if (_done >= b->events) {
+        if (_stopping) _speed_out = _rate / b->steps_per_mm;
+        _current = nullptr;
+        return _interval;
+    }
 
     if (_since >= SPEED_UPDATE_TICKS) {
         uint32_t change = ((uint32_t)b->accel_per_tick * _since) >> 13;
@@ -219,7 +225,7 @@ ISR(TIMER1_COMPA_vect) {
         if (steps & 1) PORTF |= _BV(0);
         if (steps & 2) PORTF |= _BV(6);
         if (steps & 4) PORTL |= _BV(3);
-        delayMicroseconds(2);               // DRV8825 wants 1.9 us
+        __builtin_avr_delay_cycles(30);     // DRV8825 wants 1.9 us. delayMicroseconds(2) came out at 1.25 with this compiler
         PORTF &= ~(_BV(0) | _BV(6));
         PORTL &= ~_BV(3);
     }

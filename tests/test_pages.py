@@ -177,7 +177,29 @@ def test_a_refused_page_is_named_and_waited_away(table, board, monkeypatch):  # 
 def test_one_page_alone_ends_as_before(table, board):  # noqa: F811
     start(table)
     state = until(table, "page", "homed")
-    assert writes(board) == 1 and state["pages"]["rest_text"] == ""
+    assert writes(board) == 1 and state["pages"]["rest_text"] == "b" * 90 + "c" * 90   # for the next time
+
+
+def test_a_stop_on_the_board_during_the_countdown_is_not_overruled(table, board, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(pages, "COUNTDOWN_S", 5)
+    board.version, stops, answer = "2.0.0", [0], board.write
+
+    def write(data):
+        if data == b"M71\n":
+            board.queue.append(f"button:0 stop:{stops[0]}\n".encode())
+        answer(data)
+
+    board.write = write
+    start(table, all=True)
+    until(table, "swap")
+    table.lies = NEW
+    until(table, "starting")
+    sent, released = len(moves(board)), board.sent.count("M108")
+    stops[0] = 1
+    until(table, "homed", "page")
+    assert len(moves(board)) == sent and board.sent.count("M108") == released
+    do(table, action="park")                                            # a person starts something new
+    assert board.sent.count("M108") == released + 1
 
 
 def test_the_board_with_a_display_is_told_and_heard(table, board):  # noqa: F811

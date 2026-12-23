@@ -35,6 +35,8 @@ import kotlin.concurrent.withLock
 private const val REST_AFTER_MS = 30_000L           // the sensor sleeps this long after the last request
 private const val FRAME_NS = 100_000_000L           // 10 frames a second is plenty and keeps the phone cool
 private const val CREEP_MS = 1500L                 // measured: the picture shifts by 0.7 px in the first second after a lock
+private const val LONGEST_NS = 300_000_000L         // the machine stands still for a photo: longer light rather than grain
+private const val HUM_NS = 10_000_000L              // mains light flickers at 100 Hz
 private const val PREVIEW_W = 1280
 private const val PREVIEW_H = 960
 
@@ -87,6 +89,7 @@ class Camera(context: Context) {
     private var pictureNumber = 0L
     private var due = 0L
     private var focusing = false
+    private var keep: Float? = null                 // the focus to stay at while only the light is measured anew
     private var steadyFrom = 0L                     // when the lens has stopped creeping
 
     @Volatile var held: Held? = null
@@ -225,8 +228,14 @@ class Camera(context: Context) {
         set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
         val now = held
         if (now == null) {
-            set(CaptureRequest.CONTROL_AF_MODE, if (focusing) CameraMetadata.CONTROL_AF_MODE_AUTO
-                else CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+            val stay = keep
+            if (stay != null) {
+                set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
+                set(CaptureRequest.LENS_FOCUS_DISTANCE, stay)
+            } else {
+                set(CaptureRequest.CONTROL_AF_MODE, if (focusing) CameraMetadata.CONTROL_AF_MODE_AUTO
+                    else CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+            }
             set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
             set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, slowest)
             set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO)
@@ -272,6 +281,39 @@ class Camera(context: Context) {
 
     // ---- what the API offers
 
+    /** Measures the light once more and leaves the focus where it is: the focus sets the scale of the picture. */
+    fun relight() = oneAtATime.withLock {
+        val before = held ?: throw EyeException(409, "nothing is locked yet")
+        keep = before.focus
+        held = null
+        try {
+            wake()
+            run()
+            settle(4000) { atRest(it) && lit(it) }
+            held = hold(synchronized(monitor) { last } ?: throw EyeException(503, "the camera gave no frame"), before.focus)
+        } catch (e: EyeException) {
+            held = before
+            throw e
+        } finally {
+            keep = null
+            run()
+        }
+    }
+
+    /** What the automatic exposure found, for fixed settings. Its digital brightening is not in the exposure and the ISO;
+     *  a scene that stands still can have longer light instead, and only what is left over is made up by the ISO. */
+    private fun hold(seen: CaptureResult, focus: Float): Held {
+        val iso = seen[CaptureResult.SENSOR_SENSITIVITY]!!
+        val exposure = seen[CaptureResult.SENSOR_EXPOSURE_TIME]!!
+        val boost = (seen[CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST] ?: 100) / 100.0
+        val range = facts[CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE]!!
+        val light = exposure * boost * iso
+        val longer = if (boost <= 1.01) exposure
+            else maxOf(exposure, minOf(LONGEST_NS, (exposure * boost).toLong()) / HUM_NS * HUM_NS)
+        return Held(focus, longer, (light / longer).toInt().coerceIn(range.lower, range.upper),
+            seen[CaptureResult.COLOR_CORRECTION_GAINS]!!, seen[CaptureResult.COLOR_CORRECTION_TRANSFORM]!!)
+    }
+
     fun lock() = oneAtATime.withLock {
         val before = held
         held = null
@@ -300,14 +342,11 @@ class Camera(context: Context) {
             if (!sharp) throw EyeException(409, "nothing sharp to focus on: put a page under the camera, with light")
             settle(3000) { atRest(it) && lit(it) }
             val seen = synchronized(monitor) { last } ?: throw EyeException(503, "the camera gave no frame")
-            held = Held(
-                seen[CaptureResult.LENS_FOCUS_DISTANCE] ?: throw EyeException(500, "the lens does not say where it is"),
-                seen[CaptureResult.SENSOR_EXPOSURE_TIME]!!, seen[CaptureResult.SENSOR_SENSITIVITY]!!,
-                seen[CaptureResult.COLOR_CORRECTION_GAINS]!!, seen[CaptureResult.COLOR_CORRECTION_TRANSFORM]!!)
+            held = hold(seen, seen[CaptureResult.LENS_FOCUS_DISTANCE] ?: throw EyeException(500, "the lens does not say where it is"))
             focusing = false
             run()
             steadyFrom = SystemClock.elapsedRealtime() + CREEP_MS
-            settle(3000, ::atRest)
+            settle(6000, ::atRest)                   // four frames, and each may take 0.3 s
             outlastCreep()
         } catch (e: EyeException) {
             held = before
@@ -326,7 +365,7 @@ class Camera(context: Context) {
     fun still(): Still = oneAtATime.withLock {
         wake()
         if (held != null) outlastCreep()
-        val ok = settle(4000) {
+        val ok = settle(6000) {
             atRest(it) && (held != null || (lit(it) && it[CaptureResult.CONTROL_AF_STATE] in SETTLED))
         }
         if (!ok && held != null) throw EyeException(503, "the lens did not come to rest")

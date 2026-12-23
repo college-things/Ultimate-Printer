@@ -6,6 +6,7 @@
 
 unsigned long last_serial_time = 0;
 bool stop_requested = false;
+uint8_t stop_lines = 0;
 
 // Global instance
 SerialHandler serialHandler;
@@ -25,7 +26,11 @@ void SerialHandler::handleSerialInput() {
 
         // Check for line termination characters
         if (inChar == '\n' || inChar == '\r') {
-            if (_line_idx > 0) { // Only process if there's actual content
+            if (_too_long) {
+                _too_long = false;
+                sendError(ERR_BUFFER_OVERFLOW, F("Incoming line too long"));
+                sendOK();
+            } else if (_line_idx > 0) { // Only process if there's actual content
                 _serial_line[_line_idx] = '\0'; // Null-terminate the string
                 processIncomingLine();
             }
@@ -36,11 +41,7 @@ void SerialHandler::handleSerialInput() {
             if (_line_idx < GCODE_MAX_LENGTH) {
                 _serial_line[_line_idx++] = inChar;
             } else {
-                // Line overflow, discard current line and report error if needed
-                // For now, just reset and silently discard the overflowing part
-                sendError(ERR_BUFFER_OVERFLOW, F("Incoming line too long"));
-                _line_idx = 0;
-                _serial_line[0] = '\0';
+                _too_long = true;
             }
         }
     }
@@ -62,7 +63,21 @@ void SerialHandler::processIncomingLine() {
     
     last_serial_time = millis();
     if (cmd.type == GCODE_M410) {       // does not wait its turn
+        if (gate.shut() && !gate.braking()) {   // after the button's stop only the pen's lift moves, and that must not be cut short
+            sendInfo(F("Stopped. Position kept."));
+            sendOK();
+            return;
+        }
         stop_requested = true;
+        stop_lines++;
+        return;
+    }
+    if (isAtOnce(cmd.type)) {
+        runAtOnce(cmd, true);
+        return;
+    }
+    if (gate.refuses(cmd.type)) {
+        refuse();
         return;
     }
 
@@ -78,6 +93,12 @@ void SerialHandler::processIncomingLine() {
 
 void SerialHandler::sendOK() {
     Serial.println(F("ok"));
+}
+
+void SerialHandler::refuse() {
+    Serial.println(F("error:stopped by button"));
+    sendOK();
+    gate.told();
 }
 
 void SerialHandler::sendError(ErrorCode code, const char* description) {

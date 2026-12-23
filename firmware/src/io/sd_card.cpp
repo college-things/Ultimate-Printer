@@ -1,6 +1,7 @@
 #include "sd_card.h"
 
 SDCardManager sdCard;
+SDExecState sd_exec_state = SD_EXEC_IDLE;
 
 bool SDCardManager::init() {
     if (!isPresent()) {

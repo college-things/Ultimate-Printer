@@ -3,7 +3,6 @@
 #include "homing.h"
 #include <avr/wdt.h> // For watchdog timer reset during long operations
 #include "../globals.h" // current_position_mm
-#include "../ui/lcd_menu.h" // For menuUpdateDisplay() during homing spinner animation
 
 Homing homing; // Global instance definition
 
@@ -29,6 +28,8 @@ bool Homing::homeAxis(char axis) {
         serialHandler.sendError(ERR_INVALID_SYNTAX, F("Invalid axis for homing"));
         return false;
     }
+
+    showHoming(axis);
 
     // DIAGNOSTIC: Check initial endstop state
     bool initial_endstop_state = endstops.isTriggered(axis);
@@ -111,6 +112,10 @@ bool Homing::homeAxis(char axis) {
         return true;
     } else {
         serialHandler.sendError(ERR_HOMING_FAILED, F("Homing failed for axis"));
+        // Where this axis stands is not known any more, whatever was known before
+        if (axis == 'X') _is_homed_x = false;
+        else if (axis == 'Y') _is_homed_y = false;
+        else _is_homed_z = false;
         // Reset software position to 0 for the failed axis so the next homing attempt
         // moves the full max_travel distance and can reach the endstop from any position.
         long current_x = stepperControl.getCurrentXSteps();
@@ -145,14 +150,14 @@ bool Homing::homeAllAxes() {
         // No additional Z move needed here
     }
 
-    // Home X (attempt even if Z failed)
+    // Home X (attempt even if Z failed, but not after a stop)
     serialHandler.sendInfo(F("Homing X axis..."));
-    x_ok = homeAxis('X');
+    x_ok = !broken_off && homeAxis('X');
     _is_homed_x = x_ok;
 
     // Home Y (attempt even if X failed)
     serialHandler.sendInfo(F("Homing Y axis..."));
-    y_ok = homeAxis('Y');
+    y_ok = !broken_off && homeAxis('Y');
     _is_homed_y = y_ok;
 
     // Report per-axis results
@@ -319,11 +324,9 @@ bool Homing::_moveUntilTriggered(char axis, float speed_mm_s, long max_distance_
             return false; // Max travel reached without endstop trigger handled by calling function
         }
 
-        // Update LCD every 150ms to animate the homing spinner
-        unsigned long now = millis();
-        if (now - last_ui_update >= 150) {
-            menuUpdateDisplay();
-            last_ui_update = now;
+        if (millis() - last_ui_update >= 10) {      // the button, the sound, and one row of the running bar
+            last_ui_update = millis();
+            if (stopWhileMoving()) { broken_off = true; stepperControl.stopAxisImmediate(axis); return false; }
         }
 
         yield(); // Allow other tasks to run
@@ -394,10 +397,9 @@ bool Homing::_moveAwayFromEndstop(char axis, float distance_mm, float speed_mm_s
         }
         stepperControl.runAxis(axis);
 
-        unsigned long now = millis();
-        if (now - last_ui_update_backoff >= 150) {
-            menuUpdateDisplay();
-            last_ui_update_backoff = now;
+        if (millis() - last_ui_update_backoff >= 10) {
+            last_ui_update_backoff = millis();
+            if (stopWhileMoving()) { broken_off = true; stepperControl.stopAxisImmediate(axis); return false; }
         }
         yield();
     }

@@ -39,4 +39,8 @@ private:
 
 extern SDCardManager sdCard;
 
+// A program from the card
+enum SDExecState { SD_EXEC_IDLE, SD_EXEC_RUNNING, SD_EXEC_PAUSED, SD_EXEC_DONE };
+extern SDExecState sd_exec_state;
+
 #endif // SD_CARD_H

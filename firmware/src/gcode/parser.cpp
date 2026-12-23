@@ -35,6 +35,12 @@ bool GCodeParser::has_axis_param(const char* line, char axis_char) {
     return strstr(line, search_str) != nullptr;
 }
 
+int16_t GCodeParser::whole(const char* line, char address) {
+    float value;
+    if (!extract_float_param(line, address, value)) return -1;
+    return value <= 0 ? 0 : value >= 32767 ? 32767 : (int16_t)(value + 0.5f);
+}
+
 
 ParsedGCodeCommand GCodeParser::parse(const char* raw_line) {
     ParsedGCodeCommand cmd;
@@ -58,6 +64,18 @@ ParsedGCodeCommand GCodeParser::parse(const char* raw_line) {
     char* read_ptr = line;
     while (isspace((unsigned char)*read_ptr)) {
         read_ptr++;
+    }
+    // M117: the text keeps its small letters
+    if (toupper((unsigned char)read_ptr[0]) == 'M' && atoi(&read_ptr[1]) == 117) {
+        const char* from = read_ptr + 1;
+        while (isdigit((unsigned char)*from)) from++;
+        while (isspace((unsigned char)*from)) from++;
+        uint8_t n = 0;
+        for (; *from && n < sizeof(cmd.words.text) - 1; from++) cmd.words.text[n++] = *from >= ' ' && *from <= '~' ? *from : '?';
+        while (n && cmd.words.text[n - 1] == ' ') n--;
+        cmd.words.text[n] = '\0';
+        cmd.type = GCODE_M117;
+        return cmd;
     }
     // Convert to uppercase in place. The parsing logic will handle parameters after this.
     for (char* p = read_ptr; *p; p++) {
@@ -142,6 +160,35 @@ ParsedGCodeCommand GCodeParser::parse(const char* raw_line) {
                 }
                 case 25: { // M25 Pause execution
                     cmd.type = GCODE_M25;
+                    break;
+                }
+                case 70: { // M70 S<screen> R<seconds>
+                    cmd.type = GCODE_M70;
+                    cmd.panel.s = whole(line_for_param_extraction, 'S');
+                    cmd.panel.r = whole(line_for_param_extraction, 'R');
+                    break;
+                }
+                case 71: { // M71 How often the button was pressed
+                    cmd.type = GCODE_M71;
+                    break;
+                }
+                case 73: { // M73 P<percent> R<minutes left> C<page> D<pages>
+                    cmd.type = GCODE_M73;
+                    cmd.panel.p = whole(line_for_param_extraction, 'P');
+                    cmd.panel.r = whole(line_for_param_extraction, 'R');
+                    cmd.panel.c = whole(line_for_param_extraction, 'C');
+                    cmd.panel.d = whole(line_for_param_extraction, 'D');
+                    break;
+                }
+                case 108: { // M108 Go on after a stop with the button
+                    cmd.type = GCODE_M108;
+                    break;
+                }
+                case 300: { // M300 S<hertz> P<ms>, or K<melody>
+                    cmd.type = GCODE_M300;
+                    cmd.panel.s = whole(line_for_param_extraction, 'S');
+                    cmd.panel.p = whole(line_for_param_extraction, 'P');
+                    cmd.panel.k = whole(line_for_param_extraction, 'K');
                     break;
                 }
                 case 84: { // M84 Disable Steppers

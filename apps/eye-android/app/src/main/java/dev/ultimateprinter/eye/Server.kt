@@ -47,6 +47,7 @@ class Server(private val camera: Camera, private val status: () -> JSONObject) {
                 }
                 "GET /preview.mjpg" -> preview(out)
                 "POST /lock" -> { camera.lock(); json(out, 200, status()) }
+                "POST /relight" -> { camera.relight(); json(out, 200, status()) }
                 "POST /unlock" -> { camera.unlock(); json(out, 200, status()) }
                 else -> throw EyeException(404, "no such request: $method $path")
             }

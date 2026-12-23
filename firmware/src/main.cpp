@@ -9,12 +9,13 @@
 #include "gcode/buffer.h"
 #include "io/serial_handler.h"
 #include "io/endstops.h"
-#include "ui/lcd_menu.h"
-#include "ui/screens.h"
+#include "ui/ui.h"
+#include "ui/knob.h"
+#include "ui/lcd.h"
 #include "io/sd_card.h"
 #include "motion/planner.h"
 #include "globals.h"
-#include "io/buzzer.h"
+#include "io/sound.h"
 #include <avr/wdt.h>
 
 // Machine state variables
@@ -32,7 +33,7 @@ static bool jogEndstopCheck() {
     if (_jog_check_x && endstops.isTriggered('X')) return true;
     if (_jog_check_y && endstops.isTriggered('Y')) return true;
     if (_jog_check_z && endstops.isTriggered('Z')) return true;
-    return false;
+    return stopWhileMoving();
 }
 
 // Stepper idle timeout management definitions (declared extern in globals.h)
@@ -46,6 +47,18 @@ static ParsedGCodeCommand waiting;
 static unsigned long first_queued_time = 0;
 static float guard_height = 0;              // M810: lift to here
 static unsigned long guard_ms = 0;          // after this much silence; 0 is off
+
+// The display, the knob and the button's stop
+float pen_up_z = PEN_UP_Z;
+float pen_down_z = PEN_DOWN_Z;
+Gate gate;
+static Ui ui(gate);
+static View view;
+static Button button;
+static Knob knob;
+static uint32_t moves_made = 0;
+static bool stop_from_display = false;      // a homing begun at the display was broken off: the computer has nothing to do with it
+static bool homing_from_display = false;
 
 static void takePlannerPosition() {
     long steps[3];
@@ -64,35 +77,223 @@ static void positionFromSteps() {
     current_position_mm = kinematics.stepsToMm(steps);
 }
 
-// M410: brakes, forgets what was waiting, keeps the position. Every forgotten command still gets its `ok`.
+// Lifts the pen straight up from where it stands.
+static bool liftPen(float height) {
+    if (!homing.isHomedZ() || stepperControl.is_steppers_disabled() || current_position_mm.z >= height - 0.01f) return false;
+    float up[3] = {current_position_mm.x, current_position_mm.y, height};
+    if (!planner.line_to(up, MAX_VELOCITY_Z)) return false;
+    planner.release();
+    current_position_mm.z = height;
+    return true;
+}
+
+// The button was held while the machine worked. From here on no move of the computer runs (gcode/gate.h): canRun() says
+// no until finishStop() has emptied the buffer, and SerialHandler refuses the lines that come later.
+static void requestStop() {
+    gate.stop();
+    stop_requested = true;
+    ui.stopped();
+}
+
+// M410, or the button: brakes, forgets what was waiting, keeps the position. Every forgotten line still gets its answer:
+// `ok` after an M410, the refusal after the button.
 static void finishStop() {
     planner.stop();
     if (!planner.stopped()) return;
     stop_requested = false;
     positionFromSteps();
     takePlannerPosition();
-    if (has_waiting) serialHandler.sendOK();
-    has_waiting = false;
-    ParsedGCodeCommand dropped;
-    while (gcodeBuffer.pop(dropped)) serialHandler.sendOK();
+    bool by_button = gate.braking();
     if (sd_exec_state == SD_EXEC_RUNNING || sd_exec_state == SD_EXEC_PAUSED) {
-        sd_exec_state = SD_EXEC_DONE;
+        sd_exec_state = by_button ? SD_EXEC_IDLE : SD_EXEC_DONE;
         sdCard.closeFile();
     }
+    if (has_waiting) { if (by_button) serialHandler.refuse(); else serialHandler.sendOK(); }
+    has_waiting = false;
+    ParsedGCodeCommand dropped;
+    while (gcodeBuffer.pop(dropped)) { if (by_button) serialHandler.refuse(); else serialHandler.sendOK(); }
+    if (by_button) {
+        liftPen(guard_height > 0 ? guard_height : pen_up_z);
+        gate.braked();
+    }
     serialHandler.sendInfo(F("Stopped. Position kept."));
-    serialHandler.sendOK();
+    for (; stop_lines; stop_lines--) serialHandler.sendOK();
 }
 
 // A pencil left standing on the paper because the computer went away is lifted.
 static void guardSilence() {
     if (!guard_ms || millis() - last_serial_time < guard_ms || !planner.idle() || has_waiting || !gcodeBuffer.isEmpty()) return;
-    if (!homing.isHomedZ() || stepperControl.is_steppers_disabled() || current_position_mm.z >= guard_height - 0.01f) return;
-    float up[3] = {current_position_mm.x, current_position_mm.y, guard_height};
-    if (planner.line_to(up, MAX_VELOCITY_Z)) {
-        planner.release();
-        current_position_mm.z = guard_height;
-        serialHandler.sendInfo(F("No word from the computer: pen lifted."));
+    if (liftPen(guard_height)) serialHandler.sendInfo(F("No word from the computer: pen lifted."));
+}
+
+// Asked every few milliseconds by whatever steps the motors by hand and so keeps the main loop waiting. True: break off.
+bool stopWhileMoving() {
+    uint32_t now = millis();
+    static uint8_t at = 0;
+    sound.update(now);
+    if (homing.homing_now) { at += 1; lcd.bar(at & 127, 24); }
+    if (button.update(!digitalRead(BTN_ENC), now) != Button::LONG) return false;
+    if (homing_from_display) stop_from_display = true; else requestStop();
+    return true;
+}
+
+void showHoming(char axis) {
+    ui.homing(axis);
+    ui.update(millis(), 0, Button::NOTHING, 0);
+    ui.fill(view);
+    lcd.whole(view);
+}
+
+// G28, and the display's own homing
+static bool homeAxes(bool x, bool y, bool z, bool all) {
+    takePlannerPosition();
+    stepperControl.enableSteppers(); // Ensure steppers are enabled for homing
+    homing.broken_off = false;
+    homing.homing_now = true;
+    bool done;
+    if (all) {
+        done = homing.homeAllAxes();
+    } else {
+        done = true;
+        if (x) done &= homing.homeAxis('X');
+        if (y && !homing.broken_off) done &= homing.homeAxis('Y');
+        if (z && !homing.broken_off) done &= homing.homeAxis('Z');
+        done &= !homing.broken_off;
     }
+    homing.homing_now = false;
+    ui.homing(0);
+    stepperControl.enableSteppers();    // homing lets go of the motors; hold what it found
+    givePlannerPosition();
+    positionFromSteps();
+    // homeAxis records the position of each axis it homes. The other axes keep theirs: resetting every
+    // axis homed earlier, as this used to, lost the position of any axis that had moved since.
+    last_stepper_activity_time = millis();
+    if (done) sound.play(HOMED); else if (!gate.shut()) sound.play(TROUBLE);
+    return done;
+}
+
+// Lines that do not wait their turn. From the card they are done without an answer.
+void runAtOnce(const ParsedGCodeCommand& cmd, bool answer) {
+    switch (cmd.type) {
+        case GCODE_M70: ui.screen(cmd.panel.s, cmd.panel.r); break;
+        case GCODE_M73: ui.progress(cmd.panel); break;
+        case GCODE_M117: ui.message(cmd.words.text); break;
+        case GCODE_M300: ui.sound(cmd.panel); break;
+        case GCODE_M71:
+            if (!answer) return;
+            Serial.print(F("button:")); Serial.print(ui.clicks());
+            Serial.print(F(" stop:")); Serial.println(gate.stops());
+            gate.told();
+            break;
+        case GCODE_M108:
+            if (!gate.open() && answer) { serialHandler.refuse(); return; }
+            break;
+        default: break;
+    }
+    if (answer) serialHandler.sendOK();
+}
+
+// --- what the display asks of the machine ------------------------------------------------------------------------------
+
+extern unsigned int __heap_start;           // of avr-libc: where the heap begins and ends
+extern void* __brkval;
+
+static char card_files[SD_MAX_FILES][SD_MAX_FILENAME];
+
+namespace machine {
+    bool moving() { return !planner.idle() || has_waiting || !gcodeBuffer.isEmpty() || stop_requested; }
+    bool working() { return moving() || guard_ms || sd_exec_state == SD_EXEC_RUNNING || sd_exec_state == SD_EXEC_PAUSED; }
+    bool armed() { return guard_ms; }
+    bool computer_heard() { return last_serial_time && millis() - last_serial_time < 60000UL; }
+    bool homed(char axis) { return axis == 'X' ? homing.isHomedX() : axis == 'Y' ? homing.isHomedY() : axis == 'Z' ? homing.isHomedZ() : homing.isHomed(); }
+    bool motors_on() { return !stepperControl.is_steppers_disabled(); }
+    float place(char axis) { return axis == 'X' ? current_position_mm.x : axis == 'Y' ? current_position_mm.y : current_position_mm.z; }
+    uint32_t moves_made() { return ::moves_made; }
+    float speed() { return speed_factor; }
+    void set_speed(float percent) { speed_factor = percent; }
+
+    int free_ram() {
+        int here;
+        return (int)&here - (__brkval ? (int)__brkval : (int)&__heap_start);
+    }
+
+    void home(char axis) {
+        if (working()) return;
+        homing_from_display = true;
+        homeAxes(axis == 'X', axis == 'Y', axis == 'Z', axis == 'A');
+        homing_from_display = stop_from_display = false;
+    }
+
+    // One notch of the knob. The planner steps it, so the display goes on meanwhile.
+    bool jog(char axis, float mm) {
+        if (!homed(axis)) return false;
+        if (planner.queued() > 3) return true;          // the knob is faster than the motor: the rest is let go by
+        Point3D goal = current_position_mm;
+        float& along = axis == 'X' ? goal.x : axis == 'Y' ? goal.y : goal.z;
+        float before = along;
+        along = constrain(along + mm, 0.0f, axis == 'X' ? (float)X_MAX_POS : axis == 'Y' ? (float)Y_MAX_POS : (float)Z_MAX_POS);
+        if (along == before) return false;
+        stepperControl.enableSteppers();
+        float to[3] = {goal.x, goal.y, goal.z};
+        planner.line_to(to, axis == 'Z' ? (float)MAX_VELOCITY_Z : 40.0f);
+        planner.release();
+        current_position_mm = goal;
+        return true;
+    }
+
+    void try_pen() {
+        if (working() || !homing.isHomedZ()) return;
+        stepperControl.enableSteppers();
+        float to[3] = {current_position_mm.x, current_position_mm.y, pen_down_z};
+        planner.line_to(to, MAX_VELOCITY_Z);
+        to[2] = pen_up_z;
+        planner.line_to(to, MAX_VELOCITY_Z);
+        planner.release();
+        current_position_mm.z = pen_up_z;
+    }
+
+    void test_z_motor() {
+        if (working()) return;
+        stepperControl.testZMotorDirect(800, 500);
+        homing.setHomed(homing.isHomedX(), homing.isHomedY(), false);   // it has moved without being counted
+    }
+
+    Card card() { return (Card)sd_exec_state; }
+    void set_card(Card state) { sd_exec_state = (SDExecState)state; }
+    uint8_t card_percent() { return sdCard.progressPercent(); }
+    uint8_t list_card() {
+        if (!sdCard.isPresent()) return 0;
+        if (!sdCard.isInitialized()) sdCard.init();
+        return sdCard.listGCodeFiles(card_files, SD_MAX_FILES);
+    }
+    const char* card_file(uint8_t index) { return card_files[index]; }
+    bool start_card(uint8_t index) {
+        if (working() || !sdCard.openFile(card_files[index])) return false;
+        sd_exec_state = SD_EXEC_RUNNING;
+        return true;
+    }
+}
+
+// The knob, the sounds and the display, at every pass: never more than one small piece of a picture, and none at all while
+// the planner's queue is low and there are moves to put into it.
+static void userInterface() {
+    static uint32_t pictured = 0;
+    uint32_t now = millis();
+    sound.update(now);
+    int8_t turned = knob.update(digitalRead(BTN_EN1), digitalRead(BTN_EN2));
+    Button::Event press = button.update(!digitalRead(BTN_ENC), now);
+    if (ui.update(now, turned, press, button.held(now))) requestStop();
+    if (ui.keeps_motors(now)) last_stepper_activity_time = now;
+
+    bool running = !planner.idle();
+    if (running && planner.queued() < 8 && (has_waiting || !gcodeBuffer.isEmpty() || Serial.available())) return;
+    if (lcd.busy()) { lcd.piece(); return; }
+    uint32_t since = millis() - pictured;       // a homing begun at the display may have taken its time in update()
+    if (since < 60) return;
+    if (!ui.changed() && since < (running ? max((uint16_t)1000, ui.picture_every()) : ui.picture_every())) return;
+    pictured = millis();
+    ui.fill(view);
+    lcd.start(view);
 }
 
 // G38.2 Z<lowest> F<mm/min>: down until the probe's switch changes, then stops. Reports the height it changed at.
@@ -110,6 +311,7 @@ static void probeDown(const ParsedGCodeCommand& cmd) {
     while (!planner.idle()) {
         wdt_reset();
         serialHandler.handleSerialInput();
+        stopWhileMoving();
         if (stop_requested) break;                      // finishStop() takes it from here
         changed = (bool)digitalRead(PROBE_PIN) != before ? changed + 1 : 0;
         if (changed == 1 && !touched) { long at[3]; planner.get_position(at); height = kinematics.stepsToMmZ(at[2]); }
@@ -169,8 +371,13 @@ void setup() {
     // Setup SD detect pin
     pinMode(SD_DETECT_PIN, INPUT_PULLUP);
 
-    // Initialize LCD menu system
-    lcdMenu.init();
+    // Display, knob and beeper
+    pinMode(BTN_EN1, INPUT_PULLUP);
+    pinMode(BTN_EN2, INPUT_PULLUP);
+    pinMode(BTN_ENC, INPUT_PULLUP);
+    beeper_init();
+    lcd.begin();
+    ui.begin(millis());
 
     // Initialize stepper timeout. Use DISABLE_STEPPERS_AFTER_IDLE_S from config.h
     if (DISABLE_STEPPERS_AFTER_IDLE_S > 0) {
@@ -180,8 +387,7 @@ void setup() {
     }
     last_stepper_activity_time = millis(); // Initial activity
 
-    // Startup melody
-    Buzzer::playStartup();
+    sound.play(GREETING);
 }
 
 void loop() {
@@ -197,8 +403,7 @@ void loop() {
     }
     guardSilence();
 
-    // Update LCD menu system (handles encoder input and display refresh)
-    lcdMenu.update();
+    userInterface();
 
     // Check for stepper timeout
     if (stepper_disable_timeout_ms > 0 && millis() - last_stepper_activity_time > (unsigned long)stepper_disable_timeout_ms) {
@@ -219,15 +424,13 @@ void loop() {
                 if (semi) *semi = '\0';
                 // Parse and add to buffer
                 ParsedGCodeCommand sdCmd = gcodeParser.parse(lineBuf);
-                if (sdCmd.type != GCODE_UNKNOWN) {
-                    gcodeBuffer.push(sdCmd);
-                }
+                if (isAtOnce(sdCmd.type)) runAtOnce(sdCmd, false);
+                else if (sdCmd.type != GCODE_UNKNOWN) gcodeBuffer.push(sdCmd);
             }
-            plotPreviewScreen.setProgress(sdCard.progressPercent());
         } else {
             // File done
             sd_exec_state = SD_EXEC_DONE;
-            Buzzer::playPlotFinish();
+            sound.play(FINISHED);
             sdCard.closeFile();
         }
     }
@@ -302,10 +505,11 @@ void loop() {
                         float goal[3] = {target_mm.x, target_mm.y, target_mm.z};
                         planner.line_to(goal, feedrate_mm_s);
                         if (cmd.move.has_x || cmd.move.has_y) {
-                            plotPreviewScreen.addSegment(current_position_mm.x, current_position_mm.y, target_mm.x, target_mm.y);
+                            bool down = cmd.type == GCODE_G1 && target_mm.z < (guard_height > 0 ? guard_height : pen_up_z) - 0.4f;
+                            ui.ink(current_position_mm.x, current_position_mm.y, target_mm.x, target_mm.y, down);
                         }
                         current_position_mm = target_mm;
-                        lines_plotted++;
+                        moves_made++;
                         last_stepper_activity_time = millis();
                         serialHandler.sendOK();
                         break;
@@ -370,7 +574,7 @@ void loop() {
                         _jog_check_y = cmd.move.has_y && ((HOME_DIR_Y < 0) ? (cmd.move.y_val < -0.001f) : (cmd.move.y_val > 0.001f));
                         _jog_check_z = cmd.move.has_z && ((HOME_DIR_Z < 0) ? (cmd.move.z_val < -0.001f) : (cmd.move.z_val > 0.001f));
 
-                        if (_jog_check_x || _jog_check_y || _jog_check_z) {
+                        {
                             bool stopped = stepperControl.runBlockingWithCheck(jogEndstopCheck);
                             if (stopped) {
                                 if (_jog_check_x && endstops.isTriggered('X')) endstop_triggered = 'X';
@@ -378,20 +582,16 @@ void loop() {
                                 else if (_jog_check_z && endstops.isTriggered('Z')) endstop_triggered = 'Z';
                             }
                             _jog_check_x = _jog_check_y = _jog_check_z = false;
-                        } else {
-                            stepperControl.runBlocking();
+                        }
+                        if (stop_requested) {           // the button was held: finishStop() does the rest
+                            givePlannerPosition();
+                            serialHandler.refuse();
+                            break;
                         }
                     } else {
                         stepperControl.runBlocking();
                     }
                     // Steppers stay enabled - idle timeout handles disabling
-
-                    // Feed plot preview with XY segments (only for drawing moves, not Z-only)
-                    if (cmd.move.has_x || cmd.move.has_y) {
-                        plotPreviewScreen.addSegment(
-                            current_position_mm.x, current_position_mm.y,
-                            target_mm.x, target_mm.y);
-                    }
 
                     // Handle endstop hit during jog: auto-home the triggered axis
                     if (endstop_triggered != '\0') {
@@ -403,46 +603,28 @@ void loop() {
                         char msg[64];
                         snprintf(msg, sizeof(msg), "Endstop hit on %c during jog, auto-homing", endstop_triggered);
                         serialHandler.sendInfo(msg);
+                        homing.broken_off = false;
+                        homing.homing_now = true;
                         homing.homeAxis(endstop_triggered);
+                        homing.homing_now = false;
+                        ui.homing(0);
                         // homeAxis has recorded the new position of that axis, in steps and in mm.
                     } else {
                         // Normal completion
                         current_position_mm = target_mm;
                     }
                     givePlannerPosition();
-                    lines_plotted++;
+                    moves_made++;
                     last_stepper_activity_time = millis();
                     serialHandler.sendOK();
                     break;
                 }
                 case GCODE_G28: { // Home
-                    takePlannerPosition();
-                    stepperControl.enableSteppers(); // Ensure steppers are enabled for homing
-                    bool homing_success = false;
-                    if (cmd.g28_args.home_all) {
-                        homing_success = homing.homeAllAxes();
-                    } else {
-                        // Home specific axis/axes
-                        bool x_success = true, y_success = true, z_success = true;
-                        if (cmd.g28_args.home_x) x_success = homing.homeAxis('X');
-                        if (cmd.g28_args.home_y) y_success = homing.homeAxis('Y');
-                        if (cmd.g28_args.home_z) z_success = homing.homeAxis('Z');
-                        homing_success = x_success && y_success && z_success;
-                    }
-                    stepperControl.enableSteppers();    // homing lets go of the motors; hold what it found
-                    givePlannerPosition();
-                    // homeAxis records the position of each axis it homes. The other axes keep theirs: resetting every
-                    // axis homed earlier, as this used to, lost the position of any axis that had moved since.
-
-                    if (homing_success) {
-                        serialHandler.sendInfo(F("Homing complete."));
-                        Buzzer::playHomingDone();
-                    } else {
-                        serialHandler.sendError(ERR_HOMING_FAILED, F("Partial homing - check serial log for details."));
-                        Buzzer::playError();
-                    }
-                    // Steppers stay enabled - idle timeout handles disabling
-                    last_stepper_activity_time = millis(); // Update activity
+                    const G28Params& home = cmd.g28_args;
+                    bool homing_success = homeAxes(home.home_x, home.home_y, home.home_z, home.home_all);
+                    if (homing.broken_off) { serialHandler.refuse(); break; }
+                    if (homing_success) serialHandler.sendInfo(F("Homing complete."));
+                    else serialHandler.sendError(ERR_HOMING_FAILED, F("Partial homing - check serial log for details."));
                     serialHandler.sendOK();
                     break;
                 }
@@ -511,6 +693,7 @@ void loop() {
                     while(!gcodeBuffer.isEmpty()) {
                         ParsedGCodeCommand dummy_cmd;
                         gcodeBuffer.pop(dummy_cmd);
+                        serialHandler.sendOK();             // each line has one answer, also a forgotten one
                     }
                     if (sd_exec_state == SD_EXEC_RUNNING || sd_exec_state == SD_EXEC_PAUSED) {
                         sd_exec_state = SD_EXEC_DONE;
@@ -576,10 +759,11 @@ void loop() {
                     break;
                 case GCODE_G38:
                     probeDown(cmd);
-                    serialHandler.sendOK();
+                    if (gate.braking()) serialHandler.refuse(); else serialHandler.sendOK();
                     break;
                 case GCODE_M410: // Taken in SerialHandler; only a file on the card can bring one here
                     stop_requested = true;
+                    stop_lines++;
                     break;
                 case GCODE_M503: // Report Settings
                     serialHandler.sendInfo(F("Reporting settings (placeholder)..."));
@@ -616,6 +800,8 @@ void loop() {
                     serialHandler.sendInfo(msg_buf);
 
                     stepperControl.testMotorDirect(test_axis, 800, 500);
+                    // It has moved without being counted
+                    homing.setHomed(homing.isHomedX() && test_axis != 'X', homing.isHomedY() && test_axis != 'Y', homing.isHomedZ() && test_axis != 'Z');
 
                     snprintf(msg_buf, sizeof(msg_buf), "M999: %c raw test complete. Did the motor move?", test_axis);
                     serialHandler.sendInfo(msg_buf);
@@ -623,6 +809,9 @@ void loop() {
                     serialHandler.sendOK();
                     break;
                 }
+                case GCODE_M70: case GCODE_M71: case GCODE_M73: case GCODE_M108: case GCODE_M117: case GCODE_M300:
+                    runAtOnce(cmd, true);                   // never waits in the buffer; here for completeness
+                    break;
                 case GCODE_UNKNOWN:
                     // Should be caught by SerialHandler, but defensive check
                     serialHandler.sendError(ERR_UNKNOWN_COMMAND, F("Unknown command encountered in main loop."));

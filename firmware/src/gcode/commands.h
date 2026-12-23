@@ -33,6 +33,15 @@ enum GCodeType {
     GCODE_M410, // Quickstop
     GCODE_M503, // Report Settings
     GCODE_M810, // Lift the pen if the computer goes silent
+
+    // Display, sound and the button: done as soon as they are read, whatever else waits
+    GCODE_M70,  // Which screen
+    GCODE_M71,  // How often the button was pressed
+    GCODE_M73,  // Progress
+    GCODE_M108, // Moves are allowed again after a stop with the button
+    GCODE_M117, // A line of text
+    GCODE_M300, // Tone or melody
+
     GCODE_M999  // Z Motor Raw Test (diagnostic)
 };
 
@@ -72,6 +81,15 @@ struct M999Params {
     char axis = 'Z'; // Default to Z for backward compatibility
 };
 
+// M70, M73 and M300. Whole numbers, never negative; -1 where the letter was left out.
+struct PanelParams {
+    int16_t p, r, c, d, s, k;
+};
+
+struct TextParams {
+    char text[21];
+};
+
 // Main G-code command structure
 struct ParsedGCodeCommand {
     GCodeType type;
@@ -83,11 +101,18 @@ struct ParsedGCodeCommand {
         M84Params   m84_args;
         M220Params  m220_args;
         M999Params  m999_args;
+        PanelParams panel;
+        TextParams  words;      // M117
     };
 
     // Everything starts at zero. Left alone, G28's "all axes" flag kept whatever was in memory, and `G28 X` could home
     // the bed and the pen too.
     ParsedGCodeCommand() { memset((void*)this, 0, sizeof(*this)); }
 };
+
+// These do not wait their turn: they are answered while moves are queued.
+inline bool isAtOnce(GCodeType type) {
+    return type == GCODE_M70 || type == GCODE_M71 || type == GCODE_M73 || type == GCODE_M108 || type == GCODE_M117 || type == GCODE_M300;
+}
 
 #endif // GCODE_COMMANDS_H

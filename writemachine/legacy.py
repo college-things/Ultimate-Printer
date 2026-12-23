@@ -164,6 +164,8 @@ class Link:
             self.log.append(text)
             if text == "ok":
                 errors = [r for r in replies if r.startswith("error:")]
+                if errors and "stopped by button" in errors[0]:
+                    raise Stopped("stopped with the plotter's button")
                 if errors:
                     raise PlotterError(f"{line} -> {errors[0]}")
                 return replies

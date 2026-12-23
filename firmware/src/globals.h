@@ -16,7 +16,15 @@ extern long stepper_disable_timeout_ms; // 0 means never disable, or specific ti
 extern unsigned long last_stepper_activity_time;
 
 extern unsigned long last_serial_time;     // millis() of the last whole line received
-extern bool stop_requested;                // M410 has arrived
+extern bool stop_requested;                // M410 has arrived, or the button was held
+extern uint8_t stop_lines;                 // M410 lines that wait for their `ok`
+
+// The button's stop (gcode/gate.h). main.cpp has them.
+#include "gcode/gate.h"
+extern Gate gate;
+void runAtOnce(const ParsedGCodeCommand& cmd, bool answer);  // M70, M71, M73, M108, M117, M300
+bool stopWhileMoving();                    // to be asked every few ms by whatever steps the motors by hand: true to break off
+void showHoming(char axis);
 
 // Global instances of core modules (defined in their respective .cpp files)
 #include "motion/homing.h"

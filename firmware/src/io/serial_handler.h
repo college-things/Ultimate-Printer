@@ -32,6 +32,7 @@ public:
 
     // Send responses to the host
     void sendOK();
+    void refuse();              // the answer to a line that a stop with the button has undone: an error, then its `ok`
     void sendError(ErrorCode code, const char* description = nullptr);
     void sendInfo(const char* message);
     // Fixed texts stay in flash: the board has 8 KB of RAM and they took a quarter of it.
@@ -44,6 +45,7 @@ public:
 private:
     char _serial_line[GCODE_MAX_LENGTH + 1]; // Buffer for incoming serial line
     byte _line_idx;                          // Current index in _serial_line
+    bool _too_long = false;                  // the rest of this line is let go by, and it is answered once, at its end
 
     void processIncomingLine(); // Parses and queues a complete line
 };

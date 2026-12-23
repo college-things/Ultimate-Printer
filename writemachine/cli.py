@@ -173,6 +173,8 @@ def cmd_station(args) -> int:
     from . import daemon, legacy, station
     from .phone import PhoneError
     try:
+        if args.command not in ("connect", "stop"):
+            station.release()                             # whoever types a command has seen that the board was stopped
         if args.command == "connect":
             print(station.connect(args.port))
         elif args.command == "home":

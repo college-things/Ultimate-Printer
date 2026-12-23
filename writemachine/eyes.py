@@ -96,6 +96,10 @@ class Eye:
         """Focuses, sets light and colour once, and holds them until `unlock` or until the app is started anew."""
         return self._json("POST", "/lock", 25)
 
+    def relight(self) -> dict:
+        """Sets light and colour once more and leaves the focus, which gives the picture its scale. Only the Pixel can."""
+        return self._json("POST", "/relight", 25)
+
     def unlock(self) -> dict:
         return self._json("POST", "/unlock", 15)
 

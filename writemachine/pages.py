@@ -62,6 +62,7 @@ class Pages:
         self.job: dict = {"state": "idle"}
         self.rest = self._rest()
         self.taps: int | None = None
+        self.clicks: tuple[int, int] | None = None        # on the board's button: clicks, stops
         self.stopped, self.enough, self.asked = threading.Event(), threading.Event(), threading.Event()
 
     # --- what is shown
@@ -79,7 +80,7 @@ class Pages:
         this = 0 if self.written >= self.number else minutes * (100 - (self.job.get("percent") or 0)) / 100
         return {"now": self.number, "total": self.total(), "written": self.written, "rest_characters": len(self.rest),
                 "minutes_left": round(this + minutes * (self.total() - self.number)),
-                "rest_text": self.rest if self.phase in ("swap", "finished") else ""}
+                "rest_text": self.rest if self.phase != "write" else ""}
 
     # --- the run
 
@@ -123,7 +124,7 @@ class Pages:
     def _next_page(self, refused: str = "") -> bool:
         """Waits for a person to change the page and lays the rest of the text out on it. False if that was enough."""
         before = cv2.imread(str(self.folder / "written.jpg"))
-        self.taps = self._taps()                          # `refused` is what was wrong with the page that lies there
+        self.taps, self.clicks = self._taps(), station.presses()   # `refused` is what was wrong with the page that lies there
         while True:
             photo = self._await_page(before, refused)
             if photo is None:
@@ -152,16 +153,21 @@ class Pages:
             refused = ""
 
     def _taps(self) -> int | None:
-        """The red button on the phone, which stops everything, also while nothing moves."""
+        """The red button on the phone."""
         try:
             return station.eye().status().get("stop_pressed")
         except (PhoneError, OSError):
             return None
 
     def _over(self) -> bool:
+        """Asked at every look: the phone's red button and the board's own count also while nothing moves."""
         taps = self._taps()
         if taps is not None and self.taps is not None and taps != self.taps:
             self.stopped.set()
+        now = station.presses()
+        if now and self.clicks and now != self.clicks:
+            (self.stopped if now[1] > self.clicks[1] else self.asked).set()
+        self.clicks = now or self.clicks
         return self.stopped.is_set() or self.enough.is_set()
 
     def _await_page(self, before: np.ndarray, refused: str) -> np.ndarray | None:
@@ -169,7 +175,6 @@ class Pages:
         self.asked.clear()
         self.swap = {"sees": "unsure", "steady": 0, "steady_needed": STEADY, "ready_in": None, "hint": refused}
         station.show("M70 S1", f"M117 Page {self.number} of {self.total()}", *([] if refused else ["M300 K1"]))
-        clicks = station.presses()
         steady, last, reminded = 0, None, time.monotonic()
         while not self._over():
             hint = refused
@@ -179,13 +184,6 @@ class Pages:
                 what = word(seen)
             except (PhoneError, OSError) as error:        # the phone may be bumped or unplugged while the page is changed
                 photo, seen, what, hint = None, {}, "unsure", str(error)
-            now = station.presses()
-            if clicks and now and now != clicks:
-                if now[1] > clicks[1]:
-                    self.stopped.set()
-                    break
-                self.asked.set()
-            clicks = now or clicks
             steady = 0 if what != "new" else steady + 1 if _shift(last, seen) < SHIFT_MM else 1
             last = seen
             if refused and what != "new":

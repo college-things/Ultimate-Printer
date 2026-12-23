@@ -256,3 +256,19 @@ def test_the_test_marks_say_where_the_tip_is_and_when_it_touches():
     assert found["touch"] == -1.0                                       # the first tick at or below the real touch
     with pytest.raises(ValueError, match="cannot be made out"):
         station.read_test(before, np.roll(before, 0), CAMERA, paper, 60.0, 90.0, pen)
+
+
+@pytest.mark.parametrize("brightness, set_anew", [(120, 0), (4, 1), (255, 1)])
+def test_the_camera_is_set_anew_when_the_light_has_changed(board, tmp_path, monkeypatch, brightness, set_anew):
+    class Lit(Eye):
+        locks, light = 0, brightness
+
+        def snapshot(self, path):
+            cv2.imwrite(str(path), np.full((640, 480, 3), Lit.light, np.uint8))
+
+        def relight(self):                                # never the focus: it sets the scale of the calibration
+            Lit.locks, Lit.light = Lit.locks + 1, 120
+
+    monkeypatch.setattr(station, "eye", lambda: Lit())
+    assert station.glance(tmp_path / "a.jpg").mean() == pytest.approx(120, abs=2) and Lit.locks == set_anew
+    assert moves(board) == []

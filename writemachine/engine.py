@@ -134,6 +134,8 @@ class Engine:
 
     def _guarded(self, run, ask: dict) -> None:
         try:
+            if ask["action"] not in ("connect", "plan") and self.seen_plotter["connected"]:
+                station.release()
             run(ask)
         except Exception as error:
             self.error = str(error) or type(error).__name__

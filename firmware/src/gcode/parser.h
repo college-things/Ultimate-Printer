@@ -22,6 +22,9 @@ private:
 
     // Helper to determine if an axis is present in G28 (e.g., G28 X)
     bool has_axis_param(const char* line, char axis_char);
+
+    // A whole number from 0 to 32767, or -1 if the letter is not there
+    int16_t whole(const char* line, char address);
 };
 
 extern GCodeParser gcodeParser; // Global instance

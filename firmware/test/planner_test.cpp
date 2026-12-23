@@ -32,6 +32,7 @@ int main(int argc, char** argv) {
         ends.push_back((ends.empty() ? 0 : ends.back()) + most);
     }
     long steps = 0;
+    double pace = 0;                                         // seconds between the last two steps, in the events of the busiest axis
     bool asked = false;
     while (next < moves.size() || !planner.idle()) {
         while (next < moves.size() && !planner.full() && !asked) { planner.line_to(moves[next].data(), moves[next][3]); next++; }
@@ -44,6 +45,7 @@ int main(int argc, char** argv) {
         planner.get_position(p);
         if (s) steps++;
         double dt = wait / 2e6;
+        if (s && asked) pace = dt;
         now += dt; window += dt;
         if (window >= WINDOW) {                              // speed over 4 ms, and how fast it changes
             double nx = p[0] / 160.0, ny = p[1] / 160.0;
@@ -70,5 +72,7 @@ int main(int argc, char** argv) {
     if (!asked) { exact = true; for (int i = 0; i < 3; i++) exact &= p[i] == lroundf(moves.back()[i] * limits.steps_per_mm[i]); }
     printf("seconds %.2f path_mm %.1f mean_mm_s %.1f top_mm_s %.1f worst_speed_jump_mm_s %.1f off_path_mm %.4f end_exact %d steps %ld\n",
            now, path, path / now, top, worst_jump, off, exact, steps);
-    return exact && off < 0.02 ? 0 : 1;
+    // A stop must brake, not break off: the last step of it may go at no more than 4 mm/s.
+    if (asked) printf("stopped from full writing speed; the last step went at %.1f mm/s\n", 1 / pace / 160);
+    return exact && off < 0.02 && (!asked || 1 / pace / 160 < 4) ? 0 : 1;
 }

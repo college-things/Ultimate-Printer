@@ -183,24 +183,35 @@ def park() -> None:
     send(f"G1 Z{PARK_Z:.2f} F600", f"G0 X{PARK_X:.1f} Y0 F6000", "M400")
 
 
-def photograph(path: str | Path) -> np.ndarray:
-    """MOVES. One photo of the bed with the head out of the way, turned the way a page reads."""
-    park()
+def _snap(path: Path) -> np.ndarray:
+    """One photo, upright. The light in the room may have changed since the camera was set: then it is set once more."""
     camera = eye()
     if not camera.status().get("focus_locked"):
         camera.lock()                                     # the focus sets the scale: one for all photos
+    for again in (False, True):
+        camera.snapshot(path)
+        photo = bed.upright(cv2.imread(str(path)))
+        grey = cv2.cvtColor(photo[::16, ::16], cv2.COLOR_BGR2GRAY)
+        if again or np.median(grey) > 40 and np.mean(grey > 250) < 0.12:
+            return photo
+        try:
+            camera.relight()
+        except EyeError:                                  # whoever asked sees the photo as it is
+            return photo
+
+
+def photograph(path: str | Path) -> np.ndarray:
+    """MOVES. One photo of the bed with the head out of the way, turned the way a page reads."""
+    park()
     path = Path(path)
-    camera.snapshot(path)
-    photo = bed.upright(cv2.imread(str(path)))
+    photo = _snap(path)
     cv2.imwrite(str(path), photo, [cv2.IMWRITE_JPEG_QUALITY, 95])
     return photo
 
 
 def glance(path: str | Path) -> np.ndarray:
     """One photo without moving anything: hands may be on the bed. Only right while the head is parked."""
-    path = Path(path)
-    eye().snapshot(path)
-    return bed.upright(cv2.imread(str(path)))
+    return _snap(Path(path))
 
 
 def show(*lines: str) -> None:
@@ -218,6 +229,13 @@ def presses() -> tuple[int, int] | None:
         return None
     said = re.search(r"button:(\d+) stop:(\d+)", " ".join(send("M71")[0]))
     return (int(said[1]), int(said[2])) if said else None
+
+
+def release() -> None:
+    """After a stop with the board's button its moves are refused until this. Only for a person who starts something new:
+    never on the machine's own account."""
+    if _version() >= (2, 0):
+        send("M71", "M108")                               # it opens only for a computer that has read of the stop
 
 
 def calibrate() -> dict:
