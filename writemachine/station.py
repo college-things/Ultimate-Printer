@@ -353,18 +353,21 @@ def read_test(before: np.ndarray, after: np.ndarray, camera: Camera, paper_mm: f
     if score < 0.25:
         raise ValueError(f"the test crosses cannot be made out on the photo (score {score:.2f})")
     moved = (np.array(place) - [int(room * scale - 6), int((room + 6) * scale)]) / scale
-    ink = []
-    for tick in ticks:
-        a = ((tick + moved - [x0, y0] + [0.5, 0]) * scale).round().astype(int)
-        band = marks[max(a[1] - 5, 0):a[1] + 6, a[0]:a[0] + int(2 * scale)]
-        ink.append(float(np.median(band.max(axis=0))) if band.size else 0.0)
-    full = float(np.median([marks[int((c[1] + moved[1] - y0) * scale) - 5:int((c[1] + moved[1] - y0) * scale) + 6,
-                                  int((c[0] + moved[0] - x0 + 0.6) * scale):int((c[0] + moved[0] - x0 + 1.6) * scale)].max(axis=0).mean() for c in crosses]))
-    wrote = [i for i, value in enumerate(ink) if value > 0.35 * full]
-    # The highest tick that marked is within half a step of the touch.
-    touch = float(TICKS[wrote[0]]) if wrote else None
+    def along(tick, below):                               # how dark the way of a tick is, or the paper that far beside it
+        a = ((tick + moved - [x0, y0] + [0.4, below]) * scale).round().astype(int)
+        band = marks[max(a[1] - 3, 0):a[1] + 4, a[0]:a[0] + int(2.2 * scale)]
+        return float(band.mean()) if band.size else 0.0
+
+    beside = [[along(tick, off) for off in (-1.6, -1.2, -0.8, 0.8, 1.2, 1.6)] for tick in ticks]
+    ink = [max(along(tick, off) for off in (-0.2, 0, 0.2)) - float(np.median(b)) for tick, b in zip(ticks, beside)]
+    grain = float(np.median(np.std(beside, axis=1)))
+    # A pencil that only stands on the paper leaves a faint mark, so each tick is held against the grain of the paper and
+    # not against the darkest one. The highest tick from which on every one marked is within half a step of the touch.
+    wrote = [value > max(1.2, 4 * grain) for value in ink]
+    first = next((i for i in range(len(wrote)) if all(wrote[i:])), None)
+    touch = float(TICKS[first]) if first is not None else None
     return {"dx": round(float(moved[0]), 2), "dy": round(float(moved[1]), 2), "touch": touch, "score": round(float(score), 2),
-            "ink": [round(v, 1) for v in ink], "cross_ink": round(full, 1)}
+            "ink": [round(v, 1) for v in ink], "grain": round(grain, 2)}
 
 
 def learn_pen(result: dict, paper_mm: float | None = None) -> Pen:
