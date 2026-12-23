@@ -681,6 +681,12 @@ void loop() {
                     long new_z_steps = kinematics.mmToStepsZ(current_position_mm.z);
                     stepperControl.setCurrentPosition(new_x_steps, new_y_steps, new_z_steps);
                     givePlannerPosition();
+                    // Z cannot be homed with a pen in the holder that reaches too low. The screws hold it where it was when
+                    // the motors were let go, so it may be named again, but only by someone who saw that nothing moved it.
+                    if (cmd.g92_args.vouched) {
+                        stepperControl.enableSteppers();
+                        homing.setHomed(homing.isHomedX() || cmd.g92_args.has_x, homing.isHomedY() || cmd.g92_args.has_y, homing.isHomedZ() || cmd.g92_args.has_z);
+                    }
                     serialHandler.sendInfo(F("Current position set."));
                     last_stepper_activity_time = millis(); // Update activity
                     serialHandler.sendOK();

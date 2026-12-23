@@ -141,6 +141,25 @@ send M503
 expect Homed: X:false Y:false Z:false
 S
 
+echo "--- a height that a person vouches for, after the motors were let go"
+"$work/board" "$work/firmware.bin" "$work/symbols.txt" <<S
+$home
+send M84
+send G92 Z25
+send M503
+expect Homed: X:false Y:false Z:false
+send G92 Z25 S1
+send M503
+expect Homed: X:false Y:false Z:true
+send G28 X
+send G28 Y
+clear
+send G1 X100 Y60 F3000
+send G1 Z24 F300
+send M400
+count 0 error
+S
+
 echo "--- the computer's own program"
 "${PYTHON:-python3}" link.py "$work/board" "$work/firmware.bin" "$work/symbols.txt"
 echo "all as it should be"

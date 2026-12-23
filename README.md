@@ -12,7 +12,7 @@ It joins three projects: the plotter and its firmware from [Pen-Plotter](https:/
 
 | Part | State |
 |---|---|
-| Firmware 2.0.2 | On the board. Joins moves without stopping, lifts the pen if the computer falls silent, stops at once on `M410`, lifts at the speed `M203 Z` sets. Shows and sounds what it does. Checked on the host (`firmware/test/run.sh`), in a simulator of the board (`firmware/test/board.sh`) and, as 2.0.0, with a page in the air on the machine. |
+| Firmware 2.0.3 | On the board. Joins moves without stopping, lifts the pen if the computer falls silent, stops at once on `M410`, lifts at the speed `M203 Z` sets. Shows and sounds what it does. Checked on the host (`firmware/test/run.sh`), in a simulator of the board (`firmware/test/board.sh`) and, as 2.0.0, with a page in the air on the machine. |
 | Phone app (`apps/eye-android`) | Works: a full photo in 0.15 s, focus and exposure held over 100 photos, a tap on its screen stops the pen. The screen dims while the camera rests. It may hang on a charger and be reached over Wi-Fi (Wireless debugging); a photo then takes 0.3 s. On a USB hub it runs flat. |
 | iPad app (`apps/eye-ios`) | Works: a full photo in about a second, a side view of the machine. |
 | Mac window (`apps/mac`) | Leads through the first page and through many: progress, a 3D animation of turning the page, a voice (Russian, Ukrainian, English), what the camera sees, countdown. Every screen was checked against a stand-in for the engine (`tests/fake_engine.py`). It has not driven the real machine yet. Run `xcodegen generate` before building. |
@@ -56,6 +56,10 @@ To write a page again exactly as it was once written by hand, give a photo of it
 `--size 0.7 --width 0.8 --lines 0.5` make `wm note` write small and narrow on every row of squares, as people do in maths.
 
 A notebook may lie a millimetre lower on one side, and the writing goes blank there. Two `test-pen` rows, one on each side, tell; give both to `note` or `copy` as `--touch x,y,mm --touch x,y,mm`.
+
+`wm draw picture.jpg` turns a landscape photo into pen lines: the sky and the ground hatched as dark as they are, the clouds left white, their edges and the grass drawn over.
+
+After ten idle minutes the motors sleep and the machine forgets where it is. With a pen in the holder that reaches too low to home Z, and if nothing moved the head up or down since, `wm home --still-at 25` finds X and Y again and keeps the height it was parked at.
 
 `wm go` checks every line against the machine's travel before anything moves, and refuses to start before homing.
 

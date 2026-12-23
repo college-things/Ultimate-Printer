@@ -169,6 +169,19 @@ def home(pen_out: bool = False) -> None:
     send(f"M203 Z{Pen.load().lift_speed:g}", f"G1 Z{PARK_Z:.2f} F600", "M400")
 
 
+def resume(z: float = PARK_Z) -> None:
+    """MOVES. For motors that were let go with a pen in the holder that reaches too low to home Z: X and Y find their
+    switches, and Z is where it was. Only when a person has seen that nothing moved the head up or down since."""
+    if _version() < (2, 0, 3):
+        raise legacy.PlotterError("this needs firmware 2.0.3: flash firmware/")
+    if z < 20:
+        raise ValueError("the pen would be dragged over the page: only a head that was left high up can go on")
+    send(f"G92 Z{z:.2f} S1", "G28 X", "G28 Y")
+    if not homed():
+        raise legacy.PlotterError("homing failed: see the messages on the plotter")
+    send(f"M203 Z{Pen.load().lift_speed:g}", "M400")
+
+
 def test_lifts(speed: float, times: int = 60) -> dict:
     """MOVES, beside the notebook. Lifts and lands `times` times at `speed` mm/s, then finds the Z switch again.
 

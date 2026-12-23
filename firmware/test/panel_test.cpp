@@ -35,6 +35,10 @@ static void lines() {
     // The lines of 1.6.1 are read as before, and only the new ones do not wait their turn.
     c = reader.parse("G1 X12.50 Y-3 Z7.25 F1800");
     CHECK(c.type == GCODE_G1 && c.move.has_x && c.move.x_val == 12.5f && c.move.y_val == -3 && c.move.z_val == 7.25f && c.move.f_val == 1800);
+    c = reader.parse("G92 Z25");
+    CHECK(c.type == GCODE_G92 && c.g92_args.has_z && c.g92_args.z_val == 25 && !c.g92_args.vouched);
+    c = reader.parse("G92 Z25 S1");
+    CHECK(c.type == GCODE_G92 && c.g92_args.has_z && !c.g92_args.has_x && c.g92_args.vouched);
     c = reader.parse("M810 Z9.5 S4");
     CHECK(c.type == GCODE_M810 && c.move.z_val == 9.5f && c.move.s_val == 4);
     CHECK(reader.parse("M410").type == GCODE_M410 && reader.parse("G38.2 Z4 F60").type == GCODE_G38);

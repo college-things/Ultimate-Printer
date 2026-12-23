@@ -31,6 +31,7 @@ New in 2.0, all answered at once, also while moves are queued:
 | `M70 S<n>` | Screen: 0 automatic, 1 swap the page, 2 looking, 3 countdown (`R<seconds>`), 4 finished |
 | `M300 S<hertz> P<ms>`, `M300 K<n>` | A tone, or a melody: 1 swap, 2 seen, 3 tick, 4 finished, 5 trouble |
 | `M71` | `button:<clicks> stop:<stops>`; both only grow |
+| `G92 Z<mm> S1` | The axis stands there and counts as homed: for a person who knows that nothing moved while the motors slept. Not answered at once |
 | `M108` | After a stop with the button: moves are allowed again |
 
 As before: `G0 G1 G28 G38.2 G90 G91 G92 M0 M24 M25 M84 M114 M115 M119 M203 M204 M220 M400 M410 M503 M810 M999`.

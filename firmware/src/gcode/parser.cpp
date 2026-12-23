@@ -135,6 +135,10 @@ ParsedGCodeCommand GCodeParser::parse(const char* raw_line) {
                     cmd.g92_args.has_x = extract_float_param(line_for_param_extraction, 'X', cmd.g92_args.x_val);
                     cmd.g92_args.has_y = extract_float_param(line_for_param_extraction, 'Y', cmd.g92_args.y_val);
                     cmd.g92_args.has_z = extract_float_param(line_for_param_extraction, 'Z', cmd.g92_args.z_val);
+                    {
+                        float s = 0;
+                        cmd.g92_args.vouched = extract_float_param(line_for_param_extraction, 'S', s) && s == 1.0f;
+                    }
                     break;
                 }
                 default:

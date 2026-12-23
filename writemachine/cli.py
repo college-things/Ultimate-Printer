@@ -178,6 +178,10 @@ def cmd_station(args) -> int:
         if args.command == "connect":
             print(station.connect(args.port))
         elif args.command == "home":
+            if args.still_at is not None:
+                station.resume(args.still_at)
+                print("homed, Z taken as it was")
+                return 0
             if not (args.yes or input("Is the plate free from X 205 on? Z goes down there. [yes/no] ").strip().lower() in ("y", "yes")):
                 return 1
             station.home(args.pen_out)
@@ -332,6 +336,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("connect", help="open the plotter's port and keep it open"); p.add_argument("--port", default="")
     p.set_defaults(run=cmd_station)
     p = sub.add_parser("home", help="MOVES: home the axes, Z beside the notebook"); p.add_argument("--yes", action="store_true"); p.add_argument("--pen-out", action="store_true", help="nothing is in the holder")
+    p.add_argument("--still-at", type=float, metavar="Z", help="the motors slept with a long pen in, and nothing moved the head up or down since: home X and Y only (parked, it is 25)")
     p.set_defaults(run=cmd_station)
     p = sub.add_parser("set-pen", help="MOVES: stand over the paper at the height of touch, to fit the pencil")
     p.add_argument("--paper", type=float, required=True, help="height of the page above the plate in mm")

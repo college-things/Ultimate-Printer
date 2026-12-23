@@ -24,6 +24,8 @@ class Board(legacy.SimulatedPort):
         if line.startswith("G28"):
             self.homed |= set(line[3:].split()) or set("XYZ")
             self.queue.append(f"// Homing {line[-1]}: Switch at={self.lost} steps\n".encode())
+        if line.startswith("G92 Z") and line.endswith(" S1"):
+            self.homed.add("Z")
         if line == "M503":
             says = " ".join(f"{a}:{'true' if a in self.homed else 'false'}" for a in "XYZ")
             self.queue.append(f"// Homed: {says}\n".encode())
@@ -144,6 +146,19 @@ def test_a_pen_that_reaches_too_deep_is_not_driven_into_the_plate(board):
     assert moves(board) == []
     station.home(pen_out=True)
     assert station.homed()
+
+
+def test_a_long_pen_goes_on_from_the_height_a_person_vouches_for(board):
+    station.Pen(z_offset=6.2, touched_mm=1.0, lift_speed=10).save()
+    with pytest.raises(legacy.PlotterError, match="2.0.3"):
+        station.resume(25)
+    board.version = "2.0.3"
+    with pytest.raises(ValueError, match="dragged"):
+        station.resume(6)
+    assert moves(board) == []
+    station.resume(25)
+    assert station.homed() and moves(board) == ["G28 X", "G28 Y"]       # never Z
+    assert board.sent.index("G92 Z25.00 S1") < board.sent.index("G28 X") and "M203 Z10" in board.sent
 
 
 def test_a_faster_lift_is_kept_only_if_no_step_was_lost(board):

@@ -67,6 +67,7 @@ struct G92Params {
     bool has_x = false; float x_val = 0.0;
     bool has_y = false; float y_val = 0.0;
     bool has_z = false; float z_val = 0.0;
+    bool vouched = false; // S1: a person says that the axis really stands there
 };
 
 struct M84Params {

@@ -53,8 +53,8 @@ class Plotter:
         reply = self.link.send(line)
         if any("auto-disabled" in said for said in reply):
             self.slept = True
-        if line.startswith("G28 Z"):
-            self.slept = False                            # `station.home` ends with it
+        if line.startswith("G28 Z") or line.startswith("G92 Z") and line.endswith("S1"):
+            self.slept = False                            # `station.home` ends with the one, `station.resume` starts with the other
         return reply
 
     def _run(self, lines: list[str]) -> None:
