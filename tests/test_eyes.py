@@ -172,6 +172,56 @@ def test_adb_faults_are_told_plainly(phone, app, fault, says):
         eyes.PixelEye().status()
 
 
+class Air(Phone):
+    """The phone on a charger: adb knows it only over Wi-Fi, or also by cable."""
+    there = ()
+
+    def __call__(self, command, **rest):
+        line = " ".join(command[1:])
+        if line == "devices":
+            return subprocess.CompletedProcess(command, 0, "List of devices attached\n" + "".join(f"{n}\tdevice\n" for n in self.there), "")
+        if line == "mdns services":
+            return subprocess.CompletedProcess(command, 0, "List of discovered mdns services\nadb-X _adb-tls-connect._tcp 10.0.0.5:4000\n", "")
+        if line.startswith("connect"):
+            self.there = (line.split()[1],)
+        if command[1] == "-s" and command[2] in self.there:
+            return super().__call__([command[0], *command[3:]], **rest)
+        if line.startswith("connect"):
+            return subprocess.CompletedProcess(command, 0, "", "")
+        fault = "adb: device not found" if command[1] == "-s" else "error: more than one device/emulator" if self.there else "error: no devices/emulators found"
+        return subprocess.CompletedProcess(command, 1, "", fault)
+
+
+def test_a_phone_on_the_charger_is_found_over_wifi_and_the_cable_comes_first(app, monkeypatch):
+    phone = Air(app)
+    monkeypatch.setattr(eyes, "_adb", lambda: "adb")
+    monkeypatch.setattr(eyes.subprocess, "run", phone)
+    eye = eyes.PixelEye()
+    eye.status()
+    assert eye.serial == "10.0.0.5:4000"
+    phone.there = ("10.0.0.5:4000", "CABLE")
+    fresh = eyes.PixelEye()
+    fresh.status()
+    assert fresh.serial == "CABLE"
+    phone.there, eye.port = ("CABLE",), 0                         # it left the Wi-Fi
+    eye.status()
+    phone.there = ("ONE", "TWO")
+    with pytest.raises(eyes.EyeError, match="several"):
+        eyes.PixelEye().status()
+
+
+def test_a_frozen_app_is_brought_back(phone, app, monkeypatch):
+    eye, real, first = eyes.PixelEye(), eyes.http.client.HTTPConnection.getresponse, iter([True])
+
+    def answer(connection):
+        if next(first, False):
+            raise TimeoutError
+        return real(connection)
+
+    monkeypatch.setattr(eyes.http.client.HTTPConnection, "getresponse", answer)
+    assert eye.status()["in_front"] and sum("am start" in line for line in phone.ran) == 1
+
+
 def test_a_locked_phone_is_woken_but_not_forced(phone, app, tmp_path):
     app.front, phone.awake, phone.keyguard = False, False, True
     with pytest.raises(eyes.EyeError, match="locked: unlock it"):

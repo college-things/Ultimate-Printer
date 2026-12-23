@@ -13,9 +13,9 @@ It joins three projects: the plotter and its firmware from [Pen-Plotter](https:/
 | Part | State |
 |---|---|
 | Firmware 1.6.1 | On the board. Joins moves without stopping, lifts the pen if the computer falls silent, stops at once on `M410`, lifts at the speed `M203 Z` sets. Checked on the host (`firmware/test/run.sh`) and, as 1.6.0, with an empty holder; the faster lift has not been tried yet. |
-| Phone app (`apps/eye-android`) | Works: a full photo in 0.15 s, focus and exposure held over 100 photos, a tap on its screen stops the pen. The screen dims while the camera rests. Plug the phone straight into the Mac: a hub gives 500 mA, less than it uses, and it runs flat. |
+| Phone app (`apps/eye-android`) | Works: a full photo in 0.15 s, focus and exposure held over 100 photos, a tap on its screen stops the pen. The screen dims while the camera rests. It may hang on a charger and be reached over Wi-Fi (Wireless debugging); a photo then takes 0.3 s. On a USB hub it runs flat. |
 | iPad app (`apps/eye-ios`) | Works: a full photo in about a second, a side view of the machine. |
-| Mac window (`apps/mac`) | Builds, starts the engine and reaches the plotter and the phone. Leads through the first page step by step; every screen was checked against a stand-in for the engine. Its buttons have not moved the real machine yet. |
+| Mac window (`apps/mac`) | Leads through the first page and through many: progress, a 3D animation of turning the page, a voice (Russian, Ukrainian, English), what the camera sees, countdown. Every screen was checked against a stand-in for the engine (`tests/fake_engine.py`). It has not driven the real machine yet. Run `xcodegen generate` before building. |
 | Engine (`writemachine/station.py`) | Tested against a stand-in for the board, and with Inkwell on a real photo. |
 | Inkwell's G-code for the page on the bed | Works on photos from the phone: finds the page, its height (to about 1 mm) and its free rows, and writes a checked program in about 3 s. Squared paper only. |
 | Head with a floating pencil (`cad/float_holder.py`) | Rebuilt on the old head's own base and switch arm, printed and fitted. Not moved yet: homing, the camera's map and the pencil's marks come next. |

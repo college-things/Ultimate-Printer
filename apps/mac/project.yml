@@ -7,6 +7,8 @@ targets:
     type: application
     platform: macOS
     sources: [Sources]
+    scheme:
+      testTargets: [UltimatePrinterTests]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.ultimateprinter.mac
@@ -21,3 +23,14 @@ targets:
       path: build/Info.plist
       properties:
         NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
+  # What decides without drawing, compiled into the tests themselves: no window opens and no engine starts.
+  UltimatePrinterTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [Tests, Sources/Motion.swift, Sources/Herald.swift, Sources/Said.swift, Sources/Engine.swift]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.ultimateprinter.mac.tests
+        SWIFT_VERSION: "6.0"
+        CODE_SIGN_IDENTITY: "-"
+        GENERATE_INFOPLIST_FILE: YES

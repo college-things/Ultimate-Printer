@@ -62,8 +62,11 @@ class Eye:
                 connection = self._connect(timeout)
                 connection.request(method, path)
                 answer = connection.getresponse()
-            except TimeoutError as e:
-                raise EyeError(f"{self.name}: the app did not answer {path} in {timeout:.0f} s") from e
+            except TimeoutError as e:                 # another app is in front: Android freezes ours, its port stays open
+                if started:
+                    raise EyeError(f"{self.name}: the app did not answer {path} in {timeout:.0f} s") from e
+                self._start()
+                continue
             except (OSError, http.client.HTTPException) as e:      # refused, or adb hung up: nobody listens there
                 if started:
                     raise EyeError(f"{self.name}: the app is not running ({e or type(e).__name__})") from e
@@ -150,12 +153,12 @@ class Eye:
 
 
 class PixelEye(Eye):
-    """The Pixel over the bed. Photos come 3024 x 4032 with the phone's top up, which is the machine's front."""
+    """The Pixel over the bed, by cable or over Wi-Fi. Photos come 3024 x 4032 with the phone's top up, which is the machine's front."""
 
     name = "Pixel"
 
     def __init__(self, serial: str = ""):
-        self.serial, self.port = serial, 0
+        self.serial, self.port, self.chosen = serial, 0, False
 
     def _run(self, *arguments: str, timeout: float = 15) -> str:
         command = [_adb(), *(["-s", self.serial] if self.serial else []), *arguments]
@@ -168,11 +171,44 @@ class PixelEye(Eye):
         said = done.stderr.strip() or done.stdout.strip() or "adb failed"
         if "unauthorized" in said:
             raise EyeError("Pixel: tap Allow USB debugging on the phone")
+        if not self.serial and ("more than one" in said or "no devices" in said) and (found := self._choose()):
+            self.serial = found
+            return self._run(*arguments, timeout=timeout)
+        if self.serial and self.chosen and ("not found" in said or "offline" in said):
+            self.serial, self.chosen = "", False      # the cable was pulled, or the phone left the Wi-Fi: look anew
+            return self._run(*arguments, timeout=timeout)
         if "more than one" in said:
             raise EyeError("Pixel: several Android devices are plugged in, give the serial of one")
         if "no devices" in said or "not found" in said or "offline" in said:
             raise EyeError("Pixel: the phone is not plugged in, or its USB debugging is off")
         raise EyeError(f"Pixel: {said}")
+
+    def _choose(self) -> str:
+        """The phone when it hangs on a charger and is reached over Wi-Fi (Wireless debugging), or is there both ways:
+        the cable is quicker, so it comes first."""
+        def adb(*arguments: str) -> list[list[str]]:
+            try:
+                said = subprocess.run([_adb(), *arguments], capture_output=True, text=True, timeout=10).stdout
+            except subprocess.TimeoutExpired:
+                return []
+            return [line.split() for line in said.splitlines() if line.strip()]
+
+        def ready() -> list[str]:
+            names = [line[0] for line in adb("devices") if line[1:] == ["device"]]
+            return [n for n in names if not self._wireless(n)] or names
+
+        there = ready()
+        if not there:
+            for line in adb("mdns", "services"):
+                if len(line) == 3 and line[1].startswith("_adb-tls-connect"):
+                    adb("connect", line[2])
+            there = ready()
+        self.chosen = len(there) == 1 or bool(there) and all(self._wireless(n) for n in there)
+        return there[0] if self.chosen else ""
+
+    @staticmethod
+    def _wireless(name: str) -> bool:
+        return ":" in name or "._adb-tls-connect" in name
 
     def _forward(self) -> int:
         """A port on this Mac that leads to the app. One left by an earlier run is used again, so they do not pile up."""
