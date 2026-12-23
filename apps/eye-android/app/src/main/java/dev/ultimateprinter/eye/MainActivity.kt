@@ -73,6 +73,7 @@ object Eye {
             .put("white_balance_gains", gains?.let {
                 JSONArray(listOf(it.red, it.greenEven, it.greenOdd, it.blue).map { g -> g.toDouble() })
             } ?: JSONObject.NULL)
+            .put("torch", camera.torch)
             .put("zoom", (seen?.get(CaptureResult.CONTROL_ZOOM_RATIO) ?: 1f).toDouble())
             .put("image_width", camera.width)
             .put("image_height", camera.height)

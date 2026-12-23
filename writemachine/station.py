@@ -45,6 +45,7 @@ PARK_X = 234.0
 PARK_Z = 25.0
 WRITE_X_MIN = 50.0              # the head's coin pocket reaches to X - 42.4; the left Z motor stands at about -4.5, 18 to 19 mm from the plate
 DIM = 100                       # a photo darker than this, in the middle of its greys, is taken several times
+POOR = 60_000                   # ms x ISO of a photo from which the phone's lamp helps; a lit room takes 2000, a dark one 300000
 MIDDLE = np.array([130.0, 110.0])       # where on the bed the skew does nothing; Inkwell counts from the same place
 GIVES = 4.0                     # mm the holder can be pushed up before it stands firm
 SAME_PAPER = 1.0                # a height from the photo this near the touched one is the same notebook, some pages on
@@ -229,8 +230,34 @@ def _snap(path: Path) -> np.ndarray:
     """One photo, upright. The light in the room may have changed since the camera was set: then it is set once more."""
     camera = eye()
     state = camera.status()
-    if not state.get("focus_locked"):
-        camera.lock()                                     # the focus sets the scale: one for all photos
+    if not state.get("focus_locked"):                     # the focus sets the scale: one for all photos
+        try:
+            camera.lock()
+        except EyeError:                                  # nothing to focus on in the dark
+            if not _torch(camera):
+                raise
+            camera.lock()
+    photo = _well_lit(camera, path, state)
+    if not state.get("torch") and _poor(camera.status()) and _torch(camera):
+        photo = _well_lit(camera, path, camera.status())
+    grey = cv2.cvtColor(photo[::16, ::16], cv2.COLOR_BGR2GRAY)
+    return _steadied(camera, path, photo) if np.median(grey) < DIM else photo
+
+
+def _poor(state: dict) -> bool:
+    """Whether the room is too dark for the thin lines of a page: all the time a photo may take, and still a high ISO."""
+    return float(state.get("exposure_ms") or 0) * float(state.get("iso") or 0) > POOR
+
+
+def _torch(camera) -> bool:
+    try:
+        camera.torch(True)
+        return True
+    except EyeError:                                      # an app from before it could, or a phone without a lamp
+        return False
+
+
+def _well_lit(camera, path: Path, state: dict) -> np.ndarray:
     # In a dark room each frame takes 0.3 s and the phone hands out one it already had: the bed must be still in that too.
     time.sleep(min(1.5, 4 * float(state.get("exposure_ms") or 0) / 1000))
     for tries_left in (2, 1, 0):                          # a lamp just switched on may take two
@@ -238,11 +265,12 @@ def _snap(path: Path) -> np.ndarray:
         photo = bed.upright(cv2.imread(str(path)))
         grey = cv2.cvtColor(photo[::16, ::16], cv2.COLOR_BGR2GRAY)
         if not tries_left or np.median(grey) > 40 and np.mean(grey > 250) < 0.12:
-            return _steadied(camera, path, photo) if np.median(grey) < DIM else photo
+            break
         try:
             camera.relight()
         except EyeError:                                  # whoever asked sees the photo as it is
-            return photo
+            break
+    return photo
 
 
 def _steadied(camera, path: Path, photo: np.ndarray, more: int = 5) -> np.ndarray:

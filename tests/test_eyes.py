@@ -52,6 +52,7 @@ class App(BaseHTTPRequestHandler):
                 self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n" % len(frame) + frame + b"\r\n")
 
     def do_POST(self):
+        self.server.asked.append(self.path)
         self.server.locked = self.path == "/lock"
         self._say(200, json.dumps(self._status()).encode())
 
@@ -117,6 +118,12 @@ def test_still_is_written_and_tells_the_lens(phone, app, tmp_path):
     said = eye.still(tmp_path / "new" / "a.jpg")
     assert (tmp_path / "new" / "a.jpg").read_bytes() == JPEG
     assert said == {"lens_position": 3.5, "exposure_ms": 20.0, "iso": 100.0, "zoom": 1.0, "focus_locked": False}
+
+
+def test_the_lamp_has_its_own_requests(phone, app):
+    eye = eyes.PixelEye()
+    eye.torch(True), eye.torch(False)
+    assert app.asked[-2:] == ["/torch/on", "/torch/off"]
 
 
 def test_snapshot_is_what_the_old_camera_gave(phone, app, tmp_path):

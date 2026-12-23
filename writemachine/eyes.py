@@ -100,6 +100,11 @@ class Eye:
         """Sets light and colour once more and leaves the focus, which gives the picture its scale. Only the Pixel can."""
         return self._json("POST", "/relight", 25)
 
+    def torch(self, on: bool) -> dict:
+        """The phone's lamp, with the light measured anew for it. It goes out by itself when no photo is asked for in
+        30 s. Only the Pixel has one."""
+        return self._json("POST", "/torch/on" if on else "/torch/off", 25)
+
     def unlock(self) -> dict:
         return self._json("POST", "/unlock", 15)
 

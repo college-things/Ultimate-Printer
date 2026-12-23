@@ -94,6 +94,9 @@ class Camera(context: Context) {
 
     @Volatile var held: Held? = null
         private set
+    /** The lamp beside the lens. It burns only while the sensor runs, and is forgotten when the sensor goes to rest. */
+    @Volatile var torch = false
+        private set
     @Volatile var trouble: String? = null
         private set
     @Volatile var inFront = false
@@ -141,6 +144,7 @@ class Camera(context: Context) {
     private fun shut() = synchronized(monitor) {
         generation++
         running = false
+        torch = false
         session = null
         device?.close(); device = null
         stills?.close(); stills = null
@@ -179,6 +183,7 @@ class Camera(context: Context) {
             if (running && viewers == 0 && SystemClock.elapsedRealtime() > wantedUntil && !oneAtATime.isLocked) {
                 runCatching { session?.stopRepeating() }
                 running = false
+                torch = false
             }
         }
         handler.postDelayed(::tick, 1000)
@@ -226,6 +231,7 @@ class Camera(context: Context) {
         set(CaptureRequest.CONTROL_ZOOM_RATIO, 1f)
         set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF)
         set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+        set(CaptureRequest.FLASH_MODE, if (torch) CameraMetadata.FLASH_MODE_TORCH else CameraMetadata.FLASH_MODE_OFF)
         val now = held
         if (now == null) {
             val stay = keep
@@ -300,6 +306,22 @@ class Camera(context: Context) {
         } finally {
             keep = null
             run()
+        }
+    }
+
+    /** Lamp on or off. Settings that are held were measured in the other light, so the light is measured again. */
+    fun light(on: Boolean) = oneAtATime.withLock {
+        if (on && facts[CameraCharacteristics.FLASH_INFO_AVAILABLE] != true) throw EyeException(501, "this phone has no lamp")
+        wake()
+        if (torch == on) return@withLock
+        torch = on
+        run()
+        try {
+            if (held != null) relight()
+        } catch (e: EyeException) {
+            torch = false
+            run()
+            throw e
         }
     }
 

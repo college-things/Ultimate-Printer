@@ -306,6 +306,54 @@ def test_the_camera_is_set_anew_when_the_light_has_changed(board, tmp_path, monk
     assert moves(board) == []
 
 
+@pytest.mark.parametrize("room, lamp, lit, lights", [("lit", True, True, 0), ("dark", True, True, 1), ("dark", False, False, 1)])
+def test_the_phone_lights_a_dark_room(board, tmp_path, monkeypatch, room, lamp, lit, lights):
+    class Phone(Eye):
+        asked, on = 0, False
+
+        def status(self):
+            dark = room == "dark" and not Phone.on
+            return {"focus_locked": True, "torch": Phone.on, "exposure_ms": 30 if not dark else 300, "iso": 100 if not dark else 1100}
+
+        def snapshot(self, path):
+            cv2.imwrite(str(path), np.full((64, 48, 3), 60 if room == "dark" and not Phone.on else 130, np.uint8))
+
+        def torch(self, on):
+            Phone.asked += 1
+            if not lamp:
+                raise station.EyeError("no such request")
+            Phone.on = on
+
+    monkeypatch.setattr(station, "eye", lambda: Phone())
+    monkeypatch.setattr(station.time, "sleep", lambda seconds: None)
+    for _ in range(2 if lamp else 1):                     # a lamp that burns is not asked for again
+        assert station.glance(tmp_path / "a.jpg").mean() == pytest.approx(130 if lit else 60, abs=2)
+    assert Phone.asked == lights and moves(board) == []
+
+
+def test_the_lamp_comes_first_when_it_is_too_dark_to_focus(board, tmp_path, monkeypatch):
+    done = []
+
+    class Phone(Eye):
+        def status(self):
+            return {"focus_locked": "lock" in done, "torch": "torch" in done, "exposure_ms": 30, "iso": 100}
+
+        def lock(self):
+            if "torch" not in done:
+                raise station.EyeError("nothing sharp to focus on")
+            done.append("lock")
+
+        def torch(self, on):
+            done.append("torch")
+
+        def snapshot(self, path):
+            cv2.imwrite(str(path), np.full((64, 48, 3), 130, np.uint8))
+
+    monkeypatch.setattr(station, "eye", lambda: Phone())
+    station.glance(tmp_path / "a.jpg")
+    assert done == ["torch", "lock"]
+
+
 @pytest.fixture
 def plate(tmp_path, monkeypatch):
     """Photos of the plate without a camera: which ones are known, and what the scratches on them say."""
