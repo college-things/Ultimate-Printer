@@ -39,7 +39,7 @@ INKPLOT = Path.home() / "Projects" / "handwriter_ai-plotter" / "build" / "inkplo
 # Right of the notebook: the head hides nothing there, and may go down to the plate.
 PARK_X = 234.0
 PARK_Z = 25.0
-WRITE_X_MIN = 45.0              # further left the head's coin pocket leaves the plate and meets the left Z screw and its nut
+WRITE_X_MIN = 50.0              # the head's coin pocket reaches to X - 42.4; the left Z motor stands at about -4.5, 18 to 19 mm from the plate
 SAME_PAPER = 1.0                # a height from the photo this near the touched one is the same notebook, some pages on
 
 
