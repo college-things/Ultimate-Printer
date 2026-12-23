@@ -102,8 +102,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         super.onCreate(saved)
         Eye.start(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        // Only this window: the phone's own brightness is left alone.
-        window.attributes = window.attributes.apply { screenBrightness = 0.2f }
 
         picture = object : SurfaceView(this) {
             override fun onMeasure(w: Int, h: Int) {
@@ -152,6 +150,16 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             append("  ·  viewers ${s["viewers"]}  ·  ${s["battery_percent"]}%  ${s["temperature_c"]}°C")
         }
         stop.text = if (Eye.stops == 0) "STOP" else "STOP\n${Eye.stops}"
+        glow(if (Eye.camera.state == "running") 0.2f else 0.03f)
+    }
+
+    /**
+     * A USB hub gives 500 mA, less than this phone uses with its screen lit, so while the camera rests the screen is only
+     * just bright enough to find STOP. Only this window: the phone's own brightness is left alone.
+     */
+    private fun glow(level: Float) {
+        if (window.attributes.screenBrightness == level) return
+        window.attributes = window.attributes.apply { screenBrightness = level }
     }
 
     private fun openIfReady() {

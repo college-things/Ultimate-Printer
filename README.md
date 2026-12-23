@@ -13,12 +13,12 @@ It joins three projects: the plotter and its firmware from [Pen-Plotter](https:/
 | Part | State |
 |---|---|
 | Firmware 1.6.1 | On the board. Joins moves without stopping, lifts the pen if the computer falls silent, stops at once on `M410`, lifts at the speed `M203 Z` sets. Checked on the host (`firmware/test/run.sh`) and, as 1.6.0, with an empty holder; the faster lift has not been tried yet. |
-| Phone app (`apps/eye-android`) | Works: a full photo in 0.15 s, focus and exposure held over 100 photos, a tap on its screen stops the pen. |
+| Phone app (`apps/eye-android`) | Works: a full photo in 0.15 s, focus and exposure held over 100 photos, a tap on its screen stops the pen. The screen dims while the camera rests. Plug the phone straight into the Mac: a hub gives 500 mA, less than it uses, and it runs flat. |
 | iPad app (`apps/eye-ios`) | Works: a full photo in about a second, a side view of the machine. |
 | Mac window (`apps/mac`) | Builds, starts the engine and reaches the plotter and the phone. Leads through the first page step by step; every screen was checked against a stand-in for the engine. Its buttons have not moved the real machine yet. |
 | Engine (`writemachine/station.py`) | Tested against a stand-in for the board, and with Inkwell on a real photo. |
 | Inkwell's G-code for the page on the bed | Works on photos from the phone: finds the page, its height (to about 1 mm) and its free rows, and writes a checked program in about 3 s. Squared paper only. |
-| Head with a floating pencil (`cad/float_holder.py`) | Rebuilt on the old head's own base and switch arm, and laid over a photo of the real one. To be printed. The first print was a mirror image, with a peg too thick for the bore: do not use it. |
+| Head with a floating pencil (`cad/float_holder.py`) | Rebuilt on the old head's own base and switch arm, printed and fitted. Not moved yet: homing, the camera's map and the pencil's marks come next. |
 | Notebook straps (`cad/parts.py`) | The first pair was too short. Four lengths now, for notebooks of 22, 40, 60 and 90 sheets, told apart by 1 to 4 notches on the tab; `cad/strap_plates.py` lays them out for the printer. To be printed. |
 | Writing | **Nothing has been written on paper yet.** |
 

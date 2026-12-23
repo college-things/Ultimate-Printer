@@ -50,9 +50,9 @@ struct Desk: View {
             case .lifts: "Справа от тетради свободно?"
             }
         }
-        var detail: String {
+        func detail(pencilIn: Bool) -> String {
             switch self {
-            case .home: "Головка уйдёт вправо и опустится до самого стола. Последние 3 см справа должны быть пустыми, тетрадь не свисает."
+            case .home: "Головка уйдёт вправо и опустится до самого стола. Последние 3 см справа должны быть пустыми, тетрадь не свисает и не толще 8 мм: толстую клади после. " + (pencilIn ? "Карандаш оставь так, как вставил." : "Вынь карандаш из держателя.")
             case .calibrate: "Телефон снимет голый стол и запомнит масштаб. Убери тетрадь и ремни."
             case .pencil: "Головка встанет над страницей на высоте касания. Вставь карандаш до бумаги и зажми винтами."
             case .marks: "Карандаш поставит 9 чёрточек и 5 крестиков в середине нижней части страницы, 5 × 2 см."
@@ -78,7 +78,7 @@ struct Desk: View {
         .confirmationDialog(question?.title ?? "", isPresented: Binding(get: { question != nil }, set: { if !$0 { question = nil } }), presenting: question) { asked in
             Button(asked.button) { answer(asked) }
             Button("Нет", role: .cancel) {}
-        } message: { Text($0.detail) }
+        } message: { Text($0.detail(pencilIn: state?.pencil != "none")) }
     }
 
     // MARK: Left
@@ -88,7 +88,7 @@ struct Desk: View {
             VStack(alignment: .leading, spacing: 8) {
                 Light(on: state?.plotter.connected == true, warn: state?.plotter.homed == false, name: "Плоттер",
                       note: state?.plotter.connected != true ? "не подключён" : state?.plotter.homed == true ? "готов" : "не знает, где дом")
-                Light(on: state?.phone.connected == true, warn: state?.phone.trouble != nil, name: "Телефон",
+                Light(on: state?.phone.connected == true, warn: state?.phone.trouble != nil || (state?.phone.battery ?? 100) < 15, name: "Телефон",
                       note: state?.phone.connected == true ? "видит стол" + (state?.phone.battery.map { ", заряд \($0) %" } ?? "") : state?.phone.trouble.map(Said.plainly) ?? "нет связи")
                 Light(on: state?.page != nil || state?.report != nil, warn: false, name: "Тетрадь", note: pageNote)
             }
