@@ -66,6 +66,19 @@ def test_from_connected_to_written(desk, board):  # noqa: F811
     assert "G1 X60.00 Y50.00 F1800" in board.sent
 
 
+def test_the_window_is_told_what_the_pencil_needs(desk, board, monkeypatch):  # noqa: F811
+    do(desk, action="home", clear=True)
+    assert desk.state()["pencil"] == "none"
+    assert do(desk, action="set_pen", paper=5)["pencil"] == "set"
+    found = {"dx": 0.1, "dy": 0.2, "touch": None, "score": 1}
+    monkeypatch.setattr(station, "test_strokes", lambda *a: dict(found))
+    state = do(desk, action="test_pen", paper=5, x=75, y=170)
+    assert "did not reach" in state["error"] and state["pencil"] == "set"
+    found["touch"] = 0.25
+    assert do(desk, action="test_pen", paper=5, x=75, y=170)["pencil"] == "learned"
+    assert do(desk, action="set_pen", paper=5)["pencil"] == "set"        # taken out and put in again
+
+
 def test_nothing_is_written_without_a_plan_or_twice(desk, board):  # noqa: F811
     do(desk, action="home", clear=True)
     with pytest.raises(urllib.error.HTTPError) as refused:

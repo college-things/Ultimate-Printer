@@ -39,6 +39,7 @@ INKPLOT = Path.home() / "Projects" / "handwriter_ai-plotter" / "build" / "inkplo
 # Right of the notebook: the head hides nothing there, and may go down to the plate.
 PARK_X = 234.0
 PARK_Z = 25.0
+SAME_PAPER = 1.0                # a height from the photo this near the touched one is the same notebook, some pages on
 
 
 @dataclass
@@ -50,6 +51,8 @@ class Pen:
     press_mm: float = 2.0
     lift_mm: float = 2.0            # over the point of touch; the holder lets the pencil sink by 0.4 when it lifts
     hop_mm: float = 1.2             # the same between the strokes of a word, once the paper's height is known by touch
+    lift_speed: float = 5.0         # mm/s; `test_lifts` raises it once the motors have shown they can
+    touched_mm: float | None = None # height of the paper the test marks were drawn on
 
     @classmethod
     def load(cls) -> "Pen":
@@ -115,12 +118,12 @@ def homed() -> bool:
 
 
 def _check_firmware() -> None:
-    """Before 1.6 `G28 X` homed all the axes, and Z went down on whatever lay on the bed."""
-    said = re.search(r"SimplePlotter[^0-9]*(\d+)\.(\d+)", " ".join(send("M115")[0]))
+    """Before 1.6 `G28 X` homed all the axes, and Z went down on whatever lay on the bed. 1.6.1 lifts faster if told to."""
+    said = re.search(r"SimplePlotter[^0-9]*(\d+)\.(\d+)\.(\d+)", " ".join(send("M115")[0]))
     if said is None:
         raise legacy.PlotterError("the board does not say which firmware it runs")
-    if (int(said[1]), int(said[2])) < (1, 6):
-        raise legacy.PlotterError(f"the board runs firmware {said[1]}.{said[2]}: flash firmware/ (1.6) first")
+    if tuple(map(int, said.groups())) < (1, 6, 1):
+        raise legacy.PlotterError(f"the board runs firmware {'.'.join(said.groups())}: flash firmware/ (1.6.1) first")
 
 
 def home() -> None:
@@ -131,7 +134,33 @@ def home() -> None:
     send("G91", "G1 Z5 F300", "G90", "G28 X", "G28 Y", "G28 Z")
     if not homed():
         raise legacy.PlotterError("homing failed: see the messages on the plotter")
+    send(f"M203 Z{Pen.load().lift_speed:g}", f"G1 Z{PARK_Z:.2f} F600", "M400")
+
+
+def test_lifts(speed: float, times: int = 60) -> dict:
+    """MOVES, beside the notebook. Lifts and lands `times` times at `speed` mm/s, then finds the Z switch again.
+
+    A motor that could not keep up leaves the switch at another count than before. Only a speed that loses less than
+    0.05 mm is kept for writing; after any other the machine is homed anew at the speed it had."""
+    if not 5 <= speed <= 15:
+        raise ValueError("the speed of a lift must be from 5 to 15 mm/s")
+    _need_home()
+    pen = Pen.load()
+    send("M400", "G90", f"G0 X{PARK_X:.1f} F6000", f"G1 Z{PARK_Z:.2f} F300", "G28 Z", "G1 Z12 F300", f"M203 Z{speed:g}")
+    for _ in range(times):
+        send(f"G1 Z8 F{speed * 60:.0f}", f"G1 Z12 F{speed * 60:.0f}")
+    send("M400", f"M203 Z{pen.lift_speed:g}")
+    said = re.search(r"Homing Z: Switch at=(-?\d+) steps", " ".join(send("G28 Z")[0]))
+    if said is None:
+        raise legacy.PlotterError("the board does not say where the Z switch was")
+    off = int(said[1]) / 800
+    good = abs(off) < 0.05
+    if good:
+        pen.lift_speed = speed
+        pen.save()
+        send(f"M203 Z{speed:g}")
     send(f"G1 Z{PARK_Z:.2f} F600", "M400")
+    return {"speed": speed, "off_mm": round(off, 3), "kept": good}
 
 
 def _need_home() -> None:
@@ -269,12 +298,13 @@ def read_test(before: np.ndarray, after: np.ndarray, camera: Camera, paper_mm: f
             "ink": [round(v, 1) for v in ink], "cross_ink": round(full, 1)}
 
 
-def learn_pen(result: dict) -> Pen:
-    """Puts what `read_test` found into config/pen.json."""
+def learn_pen(result: dict, paper_mm: float | None = None) -> Pen:
+    """Puts what `read_test` found into config/pen.json, with the height of the paper it was found on."""
     pen = Pen.load()
     pen.dx, pen.dy = round(pen.dx + result["dx"], 2), round(pen.dy + result["dy"], 2)
     if result["touch"] is not None:
         pen.z_offset = round(pen.z_offset + result["touch"], 2)
+        pen.touched_mm = paper_mm
     pen.save()
     return pen
 
@@ -295,6 +325,7 @@ def _settings(folder: Path, touched: bool = False) -> Path:
     pen, machine, path = Pen.load(), plotter(), folder / "settings.json"
     path.write_text(json.dumps({"pen_offset_x": pen.dx, "pen_offset_y": pen.dy, "z_offset": pen.z_offset, "pen_up_mm": pen.lift_mm,
                                 "pen_hop_mm": min(pen.hop_mm, pen.lift_mm) if touched else pen.lift_mm,
+                                "lift_speed": pen.lift_speed,
                                 "pen_down_mm": -pen.press_mm, "travel_feed": machine.travel_feed, "reach": reach(pen)}, indent=2))
     return path
 
@@ -316,6 +347,9 @@ def prepare(text_path: Path, folder: Path, hand: str = "", size: float = 1.0, ro
     if photo_path is None:
         photo_path = folder / "bed.jpg"
         photograph(photo_path)
+    known = Pen.load().touched_mm
+    if height is None and known is not None and abs(find_page(folder, photo_path)["height_mm"] - known) < SAME_PAPER:
+        height = known                                    # the same notebook: touch is ten times surer than the photo
     ask = ["plan", "--photo", str(photo_path), "--upright", "--camera", str(CAMERA), "--settings", str(_settings(folder, height is not None)),
            "--text", str(text_path), "--size", str(size), "--seed", str(seed), "--out", str(folder)]
     for name, value in (("--hand", hand), ("--rows", rows), ("--height", height)):

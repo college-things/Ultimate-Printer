@@ -41,6 +41,7 @@ class Engine:
         self.seen_plotter = {"connected": False, "homed": False}
         self.seen_phone: dict = {"connected": False}
         self.job: dict = {"state": "idle"}
+        self.pencil_in = False
 
     # --- what the window shows
 
@@ -80,7 +81,12 @@ class Engine:
     def state(self) -> dict:
         pictures = {name: path.stat().st_mtime for name in ("bed", "preview", "written") if (path := self.folder / f"{name}.jpg").exists()}
         return {"stage": self.stage(), "error": self.error, "said": self.said, "plotter": self.seen_plotter, "phone": self.seen_phone,
-                "calibrated": station.CAMERA.exists(), "page": self.page, "report": self.report, "job": self.job, "pictures": pictures}
+                "calibrated": station.CAMERA.exists(), "pencil": self.pencil(), "lift_speed": station.Pen.load().lift_speed,
+                "page": self.page, "report": self.report, "job": self.job, "pictures": pictures}
+
+    def pencil(self) -> str:
+        """none: put it in; set: it is in, try it; learned: where its tip is and when it touches is known."""
+        return "learned" if station.Pen.load().touched_mm is not None else "set" if self.pencil_in else "none"
 
     def picture(self, name: str) -> bytes | None:
         if name == "live":
@@ -133,14 +139,26 @@ class Engine:
 
     def _set_pen(self, ask) -> None:
         station.set_pen(float(ask["paper"]), float(ask.get("x", 100)), float(ask.get("y", 100)))
+        pen = station.Pen.load()                          # another pencil, or the same one at another height
+        pen.touched_mm = None
+        pen.save()
+        self.pencil_in = True
 
     def _park(self, ask) -> None:
         station.park()
 
     def _test_pen(self, ask) -> None:
         found = station.test_strokes(self.folder.parent / "pen", float(ask["paper"]), float(ask["x"]), float(ask["y"]))
-        station.learn_pen(found)
+        if found["touch"] is None:
+            raise RuntimeError("the pencil did not reach the paper: put it in again, a little lower")
+        station.learn_pen(found, float(ask["paper"]))
         self.said = json.dumps(found)
+
+    def _test_lifts(self, ask) -> None:
+        found = station.test_lifts(float(ask.get("speed", 10)))
+        self.said = json.dumps(found)
+        if not found["kept"]:
+            raise RuntimeError(f"at {found['speed']:g} mm/s the lift lost {abs(found['off_mm'])} mm: the old speed stays")
 
     def _plan(self, ask) -> None:
         if not ask.get("text", "").strip():
@@ -167,7 +185,7 @@ class Engine:
         cv2.imwrite(str(self.folder / "written.jpg"), photo)
 
 
-ACTIONS = {"connect", "home", "calibrate", "find", "set_pen", "park", "test_pen", "plan", "write"}
+ACTIONS = {"connect", "home", "calibrate", "find", "set_pen", "park", "test_pen", "test_lifts", "plan", "write"}
 
 
 def serve(engine: Engine, port: int = PORT) -> ThreadingHTTPServer:

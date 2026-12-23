@@ -192,7 +192,9 @@ def cmd_station(args) -> int:
             result = station.test_strokes(Path(args.out), args.paper, *_pair(args.at))
             print(json.dumps(result))
             if args.learn:
-                print(station.learn_pen(result))
+                print(station.learn_pen(result, args.paper))
+        elif args.command == "test-lifts":
+            print(json.dumps(station.test_lifts(args.speed)))
         elif args.command == "note":
             photo = Path(args.photo) if args.photo else None
             report = station.prepare(Path(args.text), Path(args.out), args.hand, args.size, args.rows, args.seed, args.height, photo_path=photo)
@@ -322,6 +324,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--paper", type=float, required=True); p.add_argument("--at", required=True, help="free place on the bed, mm")
     p.add_argument("--out", default="out/pen"); p.add_argument("--learn", action="store_true", help="keep what was found")
     p.set_defaults(run=cmd_station)
+    p = sub.add_parser("test-lifts", help="MOVES: tries a faster lift beside the notebook and keeps it if no step was lost")
+    p.add_argument("--speed", type=float, default=10, help="mm/s, 5 to 15"); p.set_defaults(run=cmd_station)
     p = sub.add_parser("note", help="MOVES: text file to a ready program for the page that lies on the bed, with a preview")
     p.add_argument("text"); p.add_argument("--out", default="out/note"); p.add_argument("--hand", default="")
     p.add_argument("--size", type=float, default=1.0); p.add_argument("--rows", default="", help="such as 4-20")

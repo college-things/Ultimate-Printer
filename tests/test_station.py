@@ -15,14 +15,15 @@ from writemachine.registration import Camera, apply_homography
 class Board(legacy.SimulatedPort):
     """Answers like SimplePlotter: which firmware, and which axes are homed."""
 
-    def __init__(self, version="1.6.0"):
+    def __init__(self, version="1.6.1"):
         super().__init__(version=version)
-        self.homed = set()
+        self.homed, self.lost = set(), 0
 
     def write(self, data):
         line = data.decode().strip()
         if line.startswith("G28"):
             self.homed |= set(line[3:].split()) or set("XYZ")
+            self.queue.append(f"// Homing {line[-1]}: Switch at={self.lost} steps\n".encode())
         if line == "M503":
             says = " ".join(f"{a}:{'true' if a in self.homed else 'false'}" for a in "XYZ")
             self.queue.append(f"// Homed: {says}\n".encode())
@@ -130,6 +131,39 @@ def test_inkwell_is_told_where_the_tip_is(board, tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="No page was found"):
         station.prepare(text, tmp_path / "job", photo_path=tmp_path / "bed.jpg")
     assert moves(board) == []
+
+
+def test_a_faster_lift_is_kept_only_if_no_step_was_lost(board):
+    station.home()
+    assert "M203 Z5" in board.sent
+    board.lost = 120                                                    # 0.15 mm
+    assert station.test_lifts(12) == {"speed": 12, "off_mm": 0.15, "kept": False}
+    assert station.Pen.load().lift_speed == 5 and [l for l in board.sent if l.startswith("M203")][-1] == "M203 Z5"
+    board.lost = -8
+    assert station.test_lifts(10)["kept"]
+    assert station.Pen.load().lift_speed == 10 and [l for l in board.sent if l.startswith("M203")][-1] == "M203 Z10"
+    low = [float(l.split("Z")[1].split()[0]) for l in board.sent[board.sent.index("G90"):] if l.startswith("G1 Z")]
+    assert min(low) >= 8
+    with pytest.raises(ValueError):
+        station.test_lifts(30)
+
+
+def test_a_touched_height_is_used_for_the_same_notebook(board, tmp_path, monkeypatch):
+    asked, height = [], [6.4]
+
+    def inkplot(*ask):
+        asked.append(ask)
+        (tmp_path / "page.json").write_text(json.dumps({"height_mm": height[0]}))
+        (tmp_path / "job.gcode").write_text(PAGE)
+        (tmp_path / "report.json").write_text("{}")
+
+    monkeypatch.setattr(station, "_inkplot", inkplot)
+    station.learn_pen({"dx": 0, "dy": 0, "touch": 0.5}, 6.0)
+    station.prepare(tmp_path / "t.txt", tmp_path, photo_path=tmp_path / "bed.jpg")
+    assert asked[-1][asked[-1].index("--height") + 1] == "6.0"
+    height[0] = 9.0                                                     # another notebook
+    station.prepare(tmp_path / "t.txt", tmp_path, photo_path=tmp_path / "bed.jpg")
+    assert "--height" not in asked[-1]
 
 
 def test_short_lifts_are_only_for_paper_that_was_touched(tmp_path):
