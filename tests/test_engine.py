@@ -110,6 +110,7 @@ def test_sleeping_motors_mean_home_is_lost(desk, board):  # noqa: F811
 
 def test_the_state_can_be_read_while_things_are_written(desk):
     over, preview = threading.Event(), desk.folder / "preview.jpg"
+    desk.folder.mkdir(parents=True, exist_ok=True)
 
     def write():
         while not over.is_set():

@@ -11,5 +11,5 @@ firmware/.pio/
 .DS_Store
 .pytest_cache/
 config/pen.json
-config/plate.jpg
-config/plate.json
+config/plate*.jpg
+config/plate*.json

@@ -275,8 +275,11 @@ class Camera(context: Context) {
     private fun atRest(result: CaptureResult) =
         result[CaptureResult.LENS_STATE] != CameraMetadata.LENS_STATE_MOVING
 
+    /** Frames still on their way from the fixed settings come first, up to a second of them in the dark, and say nothing. */
     private fun lit(result: CaptureResult) =
-        result[CaptureResult.CONTROL_AE_STATE] != CameraMetadata.CONTROL_AE_STATE_SEARCHING &&
+        result[CaptureResult.CONTROL_AE_MODE] != CameraMetadata.CONTROL_AE_MODE_OFF &&
+            result[CaptureResult.CONTROL_AE_STATE] != CameraMetadata.CONTROL_AE_STATE_INACTIVE &&
+            result[CaptureResult.CONTROL_AE_STATE] != CameraMetadata.CONTROL_AE_STATE_SEARCHING &&
             result[CaptureResult.CONTROL_AWB_STATE] != CameraMetadata.CONTROL_AWB_STATE_SEARCHING
 
     // ---- what the API offers

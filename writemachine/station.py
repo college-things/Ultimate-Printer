@@ -34,6 +34,7 @@ ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "out"
 CAMERA = ROOT / "config" / "camera.json"
 PLATE = CAMERA.with_name("plate.jpg")          # the empty plate, with its map beside it: its scratches tell where it is
+SEEN = CAMERA.with_name("plate-seen.jpg")      # the last photo that was matched with it, maybe in another light
 PLATE_SQUARE = 0.6              # mm; edges that come out worse than this were not the edges of the empty plate
 PLOTTER = ROOT / "config" / "old_plotter.json"
 PEN = ROOT / "config" / "pen.json"
@@ -274,21 +275,29 @@ def calibrate() -> dict:
     """MOVES. The camera's map: by the scratches on the plate, also with a notebook on it, if they are known from an
     earlier photo of the empty plate; else from its edges, and then this photo is the one to know them by."""
     photo = photograph(OUT / "now.jpg")
-    try:
-        if not PLATE.exists():
-            raise ValueError("the plate is not known yet")
-        camera, off = bed.calibrate_from_known(photo, cv2.imread(str(PLATE)), Camera.load(PLATE.with_suffix(".json")))
-        by = "scratches"
-    except ValueError as unknown:
+    camera, unknown = None, "the plate is not known yet"
+    for known, by in ((PLATE, "scratches"), (SEEN, "scratches seen later")):
+        if not known.exists():
+            continue
+        try:
+            camera, off = bed.calibrate_from_known(photo, cv2.imread(str(known)), Camera.load(known.with_suffix(".json")))
+            break
+        except ValueError as error:                       # another light shows other scratches
+            unknown = error
+    if camera is None:
+        from . import seeing
+        by = "edges"
         try:
             camera, off = bed.calibrate_from_plate(photo)
         except ValueError:
             off = np.inf
-        if off > PLATE_SQUARE:
+        # With a notebook on the plate, what is taken for its edges may be the notebook's.
+        if off > PLATE_SQUARE or seeing.look(photo, camera)["sees"] != "empty":
             raise ValueError(f"the camera could not be calibrated ({unknown}): take everything off the plate and try again")
-        shutil.copy(OUT / "now.jpg", PLATE)
-        camera.save(PLATE.with_suffix(".json"))
-        by = "edges"
+    if by != "scratches seen later":                      # never from one such photo to the next: the errors would add up
+        keep = PLATE if by == "edges" else SEEN
+        shutil.copy(OUT / "now.jpg", keep)
+        camera.save(keep.with_suffix(".json"))
     camera.save(CAMERA)
     return {"plate_off_square_mm": round(off, 2), "lens_height_mm": round(camera.height_mm), "by": by}
 
@@ -458,7 +467,7 @@ def find_page(folder: Path, photo_path: Path | None = None) -> dict:
 
 
 def prepare(text_path: Path, folder: Path, hand: str = "", size: float = 1.0, rows: str = "", seed: int = 1,
-            height: float | None = None, photo_path: Path | None = None) -> dict:
+            height: float | None = None, photo_path: Path | None = None, width: float = 1.0, lines: float = 1.0) -> dict:
     """MOVES unless a photo is given. Text to checked G-code for the page that is on the bed now, with a preview."""
     folder.mkdir(parents=True, exist_ok=True)
     if photo_path is None:
@@ -477,7 +486,8 @@ def prepare(text_path: Path, folder: Path, hand: str = "", size: float = 1.0, ro
             level += ["--touch", f"{x:.2f},{y:.2f},{height}"]
     ask = ["plan", "--photo", str(photo_path), "--upright", "--camera", str(CAMERA), "--settings", str(_settings(folder, height is not None)),
            "--text", str(text_path), "--size", str(size), "--seed", str(seed), "--out", str(folder)]
-    for name, value in (("--hand", hand), ("--rows", rows), ("--height", height)):
+    for name, value in (("--hand", hand), ("--rows", rows), ("--height", height), ("--width", width if width != 1 else None),
+                        ("--lines", lines if lines != 1 else None)):
         if value not in ("", None):
             ask += [name, str(value)]
     _inkplot(*ask, *level)

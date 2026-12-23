@@ -286,3 +286,52 @@ def test_the_camera_is_set_anew_when_the_light_has_changed(board, tmp_path, monk
     monkeypatch.setattr(station, "eye", lambda: Lit())
     assert station.glance(tmp_path / "a.jpg").mean() == pytest.approx(120, abs=2) and Lit.locks == set_anew
     assert moves(board) == []
+
+
+@pytest.fixture
+def plate(tmp_path, monkeypatch):
+    """Photos of the plate without a camera: which ones are known, and what the scratches on them say."""
+    camera = Camera(np.eye(3), 280.0, (120.0, 80.0))
+    monkeypatch.setattr(station, "OUT", tmp_path)
+    for name, file in (("PLATE", "plate.jpg"), ("SEEN", "plate-seen.jpg"), ("CAMERA", "camera.jpg")):
+        monkeypatch.setattr(station, name, tmp_path / file)
+
+    def photograph(path):
+        cv2.imwrite(str(path), np.full((8, 8, 3), 200, np.uint8))
+        return cv2.imread(str(path))
+
+    def know(path, gray):
+        cv2.imwrite(str(path), np.full((8, 8, 3), gray, np.uint8))
+        camera.save(path.with_suffix(".json"))
+
+    monkeypatch.setattr(station, "photograph", photograph)
+    return tmp_path, know, camera
+
+
+def test_scratches_of_a_later_photo_help_when_the_first_ones_do_not(plate, monkeypatch):
+    folder, know, camera = plate
+    know(station.PLATE, 10)
+    know(station.SEEN, 90)
+
+    def from_known(photo, known, old):
+        if known.mean() < 50:
+            raise ValueError("too few scratches")
+        return camera, 0.2
+
+    monkeypatch.setattr(bed, "calibrate_from_known", from_known)
+    before = station.PLATE.read_bytes(), station.SEEN.read_bytes()
+    assert station.calibrate()["by"] == "scratches seen later"
+    assert (station.PLATE.read_bytes(), station.SEEN.read_bytes()) == before      # neither is replaced by this photo
+
+
+def test_edges_are_not_believed_with_a_notebook_on_the_plate(plate, monkeypatch):
+    from writemachine import seeing
+    folder, know, camera = plate
+    monkeypatch.setattr(bed, "calibrate_from_plate", lambda photo: (camera, 0.1))
+    monkeypatch.setattr(seeing, "look", lambda photo, camera: {"sees": "page"})
+    with pytest.raises(ValueError, match="take everything off the plate"):
+        station.calibrate()
+    assert not station.PLATE.exists()
+    monkeypatch.setattr(seeing, "look", lambda photo, camera: {"sees": "empty"})
+    assert station.calibrate()["by"] == "edges"
+    assert station.PLATE.exists()
