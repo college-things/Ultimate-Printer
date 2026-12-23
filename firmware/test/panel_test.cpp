@@ -116,6 +116,12 @@ static void sounds() {
     play(1000);
     int heard = 0; for (auto& b : beeps) heard += b.hertz > 0;
     CHECK(heard == 8 && !s.playing());
+    s.play(HOMED);                          // its last note rings out: never louder than a moment ago, and faint at the end
+    for (int i = 0; i < 130; i++) s.update(beep_time++);
+    uint16_t before = beep_width, loudest = before;
+    for (int i = 0; i < 440; i++) { s.update(beep_time++); CHECK(beep_width <= before); before = beep_width; }
+    CHECK(loudest > 0x4000 && before < 0x0700 && before > 0);
+    play(1000);
     beeps.clear(); s.play(SWAP_PAGE, true); play(3000);
     for (auto& b : beeps) CHECK(!b.hertz || b.softly);
     s.loudness(SILENT); beeps.clear(); s.play(FINISHED); play(3000);

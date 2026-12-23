@@ -14,6 +14,7 @@
 #define FONT_SMALL u8g2_font_helvR08_tr         // 8 rows of capitals, 2 below
 #define FONT_BOLD u8g2_font_helvB08_tr
 #define FONT_TITLE u8g2_font_helvB10_tr
+#define FONT_HEAD u8g2_font_helvR14_tr          // 14 rows, thin: the one word a screen is about
 #define FONT_TINY u8g2_font_5x7_tr
 #define FONT_BIG u8g2_font_logisoso24_tn
 #define FONT_HUGE u8g2_font_logisoso32_tn

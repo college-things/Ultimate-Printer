@@ -15,6 +15,9 @@ enum Loudness : uint8_t { LOUD, SOFT, SILENT };
 
 struct Note { uint16_t hertz, ms; };                                    // 0 Hz is a rest
 
+// How loud a wave is: the share of it, in 65536ths, for which the beeper is on. A half is loudest.
+typedef uint16_t Width;
+
 class Sound {
 public:
     void play(uint8_t melody, bool softly = false);                     // instead of what is playing
@@ -31,7 +34,10 @@ private:
     const Note* _at = nullptr;                                          // in flash; a note of 0 ms ends a melody
     Note _tones[WAITING];
     uint8_t _first = 0, _count = 0;
-    bool _playing = false, _softly = false, _begin = false;
+    Width width(uint32_t now) const;
+    Note _note = {0, 0};
+    uint32_t _struck = 0;
+    bool _playing = false, _softly = false, _begin = false, _rings = false;
     Loudness _loudness = LOUD;
     uint32_t _until = 0;
 };
@@ -40,7 +46,8 @@ extern Sound sound;
 
 // The hardware (beeper.cpp), or what a test puts in its place.
 void beeper_init();
-void beeper_on(uint16_t hertz, bool softly);
+void beeper_on(uint16_t hertz, Width width);
+void beeper_width(Width width);                                         // of the tone that sounds, without a break in it
 void beeper_off();
 
 #endif

@@ -77,6 +77,12 @@ static void positionFromSteps() {
     current_position_mm = kinematics.stepsToMm(steps);
 }
 
+// Motors without current can be pushed, or slip under their load: where the axes stand is not known any more.
+static void letGo() {
+    stepperControl.disableSteppers();
+    homing.setHomed(false, false, false);
+}
+
 // Lifts the pen straight up from where it stands.
 static bool liftPen(float height) {
     if (!homing.isHomedZ() || stepperControl.is_steppers_disabled() || current_position_mm.z >= height - 0.01f) return false;
@@ -408,7 +414,7 @@ void loop() {
     // Check for stepper timeout
     if (stepper_disable_timeout_ms > 0 && millis() - last_stepper_activity_time > (unsigned long)stepper_disable_timeout_ms) {
         if (!stepperControl.is_steppers_disabled()) {
-            stepperControl.disableSteppers();
+            letGo();
             serialHandler.sendInfo(F("Steppers auto-disabled due to idle timeout."));
         }
     }
@@ -632,16 +638,16 @@ void loop() {
                     if (cmd.m84_args.has_s) {
                         if (cmd.m84_args.s_val == 0) { // M84 S0 means disable indefinitely
                             stepper_disable_timeout_ms = 0; // Never timeout
-                            stepperControl.disableSteppers();
+                            letGo();
                             serialHandler.sendInfo(F("Steppers permanently disabled (timeout 0)."));
                         } else { // M84 S<seconds>
                             stepper_disable_timeout_ms = (long)cmd.m84_args.s_val * 1000UL;
-                            stepperControl.disableSteppers(); // Disable now, then re-enable on next activity
+                            letGo(); // Disable now, then re-enable on next activity
                             last_stepper_activity_time = millis(); // Reset timer
                             serialHandler.sendInfo((String(F("Stepper timeout set to ")) + String(cmd.m84_args.s_val) + "s. Steppers disabled.").c_str());
                         }
                     } else { // M84 without S means disable immediately and use default timeout from config.h
-                        stepperControl.disableSteppers();
+                        letGo();
                         if (DISABLE_STEPPERS_AFTER_IDLE_S > 0) {
                             stepper_disable_timeout_ms = (long)DISABLE_STEPPERS_AFTER_IDLE_S * 1000UL;
                         } else {
@@ -699,7 +705,7 @@ void loop() {
                         sd_exec_state = SD_EXEC_DONE;
                         sdCard.closeFile();
                     }
-                    stepperControl.disableSteppers();
+                    letGo();
                     serialHandler.sendOK();
                     break;
                 case GCODE_M24:  // Resume execution

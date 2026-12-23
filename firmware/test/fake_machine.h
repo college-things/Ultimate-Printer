@@ -45,5 +45,7 @@ struct Beep { uint32_t at; uint16_t hertz; bool softly; };
 std::vector<Beep> beeps;
 uint32_t beep_time = 0;
 void beeper_init() {}
-void beeper_on(uint16_t hertz, bool softly) { beeps.push_back({beep_time, hertz, softly}); }
+uint16_t beep_width = 0;
+void beeper_on(uint16_t hertz, uint16_t width) { beeps.push_back({beep_time, hertz, width <= 0x1400}); beep_width = width; }
+void beeper_width(uint16_t width) { beep_width = width; }
 void beeper_off() { beeps.push_back({beep_time, 0, false}); }

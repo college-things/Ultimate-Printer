@@ -117,8 +117,14 @@ S
 echo "--- motors held during a page change, let go afterwards"
 "$work/board" "$work/firmware.bin" "$work/symbols.txt" <<S
 $home
-clear
 send M84 S5
+clear
+send G1 X100 F3000
+count 1 error
+send G28 Z
+send G28 X
+send G28 Y
+clear
 send G1 X100 F3000
 send M400
 send M70 S1
@@ -131,6 +137,8 @@ count 0 auto-disabled
 send M70 S4
 run 6000
 count 1 auto-disabled
+send M503
+expect Homed: X:false Y:false Z:false
 S
 
 echo "--- the computer's own program"

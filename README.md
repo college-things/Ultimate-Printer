@@ -12,7 +12,7 @@ It joins three projects: the plotter and its firmware from [Pen-Plotter](https:/
 
 | Part | State |
 |---|---|
-| Firmware 2.0.1 | On the board. Joins moves without stopping, lifts the pen if the computer falls silent, stops at once on `M410`, lifts at the speed `M203 Z` sets. Checked on the host (`firmware/test/run.sh`) and, as 1.6.0, with an empty holder; the faster lift has not been tried yet. |
+| Firmware 2.0.2 | On the board. Joins moves without stopping, lifts the pen if the computer falls silent, stops at once on `M410`, lifts at the speed `M203 Z` sets. Shows and sounds what it does. Checked on the host (`firmware/test/run.sh`), in a simulator of the board (`firmware/test/board.sh`) and, as 2.0.0, with a page in the air on the machine. |
 | Phone app (`apps/eye-android`) | Works: a full photo in 0.15 s, focus and exposure held over 100 photos, a tap on its screen stops the pen. The screen dims while the camera rests. It may hang on a charger and be reached over Wi-Fi (Wireless debugging); a photo then takes 0.3 s. On a USB hub it runs flat. |
 | iPad app (`apps/eye-ios`) | Works: a full photo in about a second, a side view of the machine. |
 | Mac window (`apps/mac`) | Leads through the first page and through many: progress, a 3D animation of turning the page, a voice (Russian, Ukrainian, English), what the camera sees, countdown. Every screen was checked against a stand-in for the engine (`tests/fake_engine.py`). It has not driven the real machine yet. Run `xcodegen generate` before building. |

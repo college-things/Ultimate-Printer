@@ -43,6 +43,7 @@ int main(int argc, char** argv) {
     pass(10); paint("01-home-not-homed");
     fake.homed = fake.motors = fake.heard = true;
     pass(10); paint("02-home-ready");
+    for (int i = 0; i < 6; i++) { char name[32]; snprintf(name, sizeof name, "02-home-ready-%d", i); pass(i == 5 ? 1500 : 2300); paint(name); }
     ui.message("Moving to the corner"); pass(10); paint("03-home-message"); ui.message("");
 
     fake.armed = true;

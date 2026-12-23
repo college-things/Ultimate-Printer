@@ -124,6 +124,7 @@ uint16_t Ui::picture_every() const {
     switch (_shown) {
         case AT_SWAP: return _going_on ? 400 : 80;
         case AT_LOOK: case AT_COUNTDOWN: case AT_FINISHED: return 80;
+        case AT_HOME: return 240;                       // thin lines that move faster than this smear: the display fades slowly
         case AT_LIST: case AT_ASK: case AT_STOPPED: return 1000;
         default: return PET_MS;
     }
