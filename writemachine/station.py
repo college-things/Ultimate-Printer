@@ -189,11 +189,11 @@ def _snap(path: Path) -> np.ndarray:
     camera = eye()
     if not camera.status().get("focus_locked"):
         camera.lock()                                     # the focus sets the scale: one for all photos
-    for again in (False, True):
+    for tries_left in (2, 1, 0):                          # a lamp just switched on may take two
         camera.snapshot(path)
         photo = bed.upright(cv2.imread(str(path)))
         grey = cv2.cvtColor(photo[::16, ::16], cv2.COLOR_BGR2GRAY)
-        if again or np.median(grey) > 40 and np.mean(grey > 250) < 0.12:
+        if not tries_left or np.median(grey) > 40 and np.mean(grey > 250) < 0.12:
             return photo
         try:
             camera.relight()
