@@ -350,7 +350,7 @@ def read_test(before: np.ndarray, after: np.ndarray, camera: Camera, paper_mm: f
     part = pattern[int((room + 6) * scale):int((room + 22) * scale), int(room * scale - 6):int((room + 45) * scale + 6)]
     found = cv2.matchTemplate(marks, part - part.mean(), cv2.TM_CCOEFF_NORMED)
     _, score, _, place = cv2.minMaxLoc(found)
-    if score < 0.25:
+    if score < 0.4:                                       # grain and printed lines alone reach a third
         raise ValueError(f"the test crosses cannot be made out on the photo (score {score:.2f})")
     moved = (np.array(place) - [int(room * scale - 6), int((room + 6) * scale)]) / scale
     def along(tick, below):                               # how dark the way of a tick is, or the paper that far beside it
@@ -423,12 +423,19 @@ def prepare(text_path: Path, folder: Path, hand: str = "", size: float = 1.0, ro
     known = Pen.load().touched_mm
     if height is None and known is not None and abs(find_page(folder, photo_path)["height_mm"] - known) < SAME_PAPER:
         height = known                                    # the same notebook: touch is ten times surer than the photo
+    level = []
+    if height is not None:
+        # Such paper is taken for level: the photo saw a slope of 1.7 mm on a page that touch found level to 0.3, and the
+        # writing came out dark on one side and faint on the other.
+        corners = np.array(find_page(folder, photo_path)["corners_mm"], float)
+        for x, y in corners.mean(axis=0) + 0.8 * (corners - corners.mean(axis=0)):
+            level += ["--touch", f"{x:.2f},{y:.2f},{height}"]
     ask = ["plan", "--photo", str(photo_path), "--upright", "--camera", str(CAMERA), "--settings", str(_settings(folder, height is not None)),
            "--text", str(text_path), "--size", str(size), "--seed", str(seed), "--out", str(folder)]
     for name, value in (("--hand", hand), ("--rows", rows), ("--height", height)):
         if value not in ("", None):
             ask += [name, str(value)]
-    _inkplot(*ask)
+    _inkplot(*ask, *level)
     check(folder / "job.gcode")
     return json.loads((folder / "report.json").read_text())
 

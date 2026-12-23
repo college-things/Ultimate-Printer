@@ -155,7 +155,7 @@ def test_a_touched_height_is_used_for_the_same_notebook(board, tmp_path, monkeyp
 
     def inkplot(*ask):
         asked.append(ask)
-        (tmp_path / "page.json").write_text(json.dumps({"height_mm": height[0]}))
+        (tmp_path / "page.json").write_text(json.dumps({"height_mm": height[0], "corners_mm": [[50, 20], [200, 20], [200, 220], [50, 220]]}))
         (tmp_path / "job.gcode").write_text(PAGE)
         (tmp_path / "report.json").write_text("{}")
 
@@ -163,9 +163,11 @@ def test_a_touched_height_is_used_for_the_same_notebook(board, tmp_path, monkeyp
     station.learn_pen({"dx": 0, "dy": 0, "touch": 0.5}, 6.0)
     station.prepare(tmp_path / "t.txt", tmp_path, photo_path=tmp_path / "bed.jpg")
     assert asked[-1][asked[-1].index("--height") + 1] == "6.0"
+    assert [asked[-1][i + 1] for i, word in enumerate(asked[-1]) if word == "--touch"] == \
+        ["65.00,40.00,6.0", "185.00,40.00,6.0", "185.00,200.00,6.0", "65.00,200.00,6.0"]     # level, whatever the photo says
     height[0] = 9.0                                                     # another notebook
     station.prepare(tmp_path / "t.txt", tmp_path, photo_path=tmp_path / "bed.jpg")
-    assert "--height" not in asked[-1]
+    assert "--height" not in asked[-1] and "--touch" not in asked[-1]
 
 
 def test_short_lifts_and_light_strokes_are_only_for_paper_that_was_touched(tmp_path):
