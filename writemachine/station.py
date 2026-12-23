@@ -54,6 +54,7 @@ class Pen:
     hop_mm: float = 1.2             # the same between the strokes of a word, once the paper's height is known by touch
     lift_speed: float = 5.0         # mm/s; `test_lifts` raises it once the motors have shown they can
     touched_mm: float | None = None # height of the paper the test marks were drawn on
+    realism: float = 1.0            # 0: every stroke pressed alike; 1: as a hand presses, light at the ends of strokes
 
     @classmethod
     def load(cls) -> "Pen":
@@ -371,11 +372,12 @@ def _inkplot(*arguments: str) -> None:
 
 def _settings(folder: Path, touched: bool = False) -> Path:
     """What Inkwell has to know about the pen and the machine. A height read from the photo may be a millimetre out, too
-    much for short lifts; so those are used only on paper whose height was found by touch."""
+    much for short lifts, and for the ends of strokes, which a hand presses by only 0.2 mm; so both are used only on paper
+    whose height was found by touch."""
     pen, machine, path = Pen.load(), plotter(), folder / "settings.json"
     path.write_text(json.dumps({"pen_offset_x": pen.dx, "pen_offset_y": pen.dy, "z_offset": pen.z_offset, "pen_up_mm": pen.lift_mm,
                                 "pen_hop_mm": min(pen.hop_mm, pen.lift_mm) if touched else pen.lift_mm,
-                                "lift_speed": pen.lift_speed,
+                                "lift_speed": pen.lift_speed, "realism": pen.realism if touched else 0,
                                 "pen_down_mm": -pen.press_mm, "travel_feed": machine.travel_feed, "reach": reach(pen)}, indent=2))
     return path
 

@@ -168,10 +168,11 @@ def test_a_touched_height_is_used_for_the_same_notebook(board, tmp_path, monkeyp
     assert "--height" not in asked[-1]
 
 
-def test_short_lifts_are_only_for_paper_that_was_touched(tmp_path):
+def test_short_lifts_and_light_strokes_are_only_for_paper_that_was_touched(tmp_path):
     guessed = json.loads(station._settings(tmp_path).read_text())
     touched = json.loads(station._settings(tmp_path, touched=True).read_text())
     assert guessed["pen_hop_mm"] == guessed["pen_up_mm"]
+    assert guessed["realism"] == 0 and touched["realism"] == 1
     assert touched["pen_down_mm"] < 0 < touched["pen_hop_mm"] < touched["pen_up_mm"]
 
 
