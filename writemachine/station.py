@@ -39,6 +39,7 @@ INKPLOT = Path.home() / "Projects" / "handwriter_ai-plotter" / "build" / "inkplo
 # Right of the notebook: the head hides nothing there, and may go down to the plate.
 PARK_X = 234.0
 PARK_Z = 25.0
+WRITE_X_MIN = 45.0              # further left the head's coin pocket leaves the plate and meets the left Z screw and its nut
 SAME_PAPER = 1.0                # a height from the photo this near the touched one is the same notebook, some pages on
 
 
@@ -201,14 +202,14 @@ def calibrate() -> dict:
 def reach(pen: Pen) -> dict:
     """Where the tip can go, in the camera's millimetres."""
     machine = plotter()
-    return {"min_x": pen.dx, "max_x": machine.x_max + pen.dx, "min_y": pen.dy, "max_y": machine.y_max + pen.dy}
+    return {"min_x": WRITE_X_MIN + pen.dx, "max_x": machine.x_max + pen.dx, "min_y": pen.dy, "max_y": machine.y_max + pen.dy}
 
 
 def _to_machine(points: np.ndarray, pen: Pen) -> np.ndarray:
     """Tip positions on the bed to positions for G-code, refused if the machine cannot go there."""
     at = np.asarray(points, float) - [pen.dx, pen.dy]
     machine = plotter()
-    if (at < 0).any() or (at > [machine.x_max, machine.y_max]).any():
+    if (at < [WRITE_X_MIN, 0]).any() or (at > [machine.x_max, machine.y_max]).any():
         raise legacy.PlotterError("the pen cannot reach that place")
     return at
 
@@ -375,7 +376,7 @@ def check(gcode_path: Path) -> list[str]:
         if not re.match(r"(G0|G1|G90|M400|M204)\b", line):
             raise ValueError(f"not a line for writing: {line}")
         for axis, value in re.findall(r"([XYZ])(-?\d+(?:\.\d+)?)", line):
-            if not 0 <= float(value) <= {"X": machine.x_max, "Y": machine.y_max, "Z": 60.0}[axis]:
+            if not (WRITE_X_MIN if axis == "X" else 0) <= float(value) <= {"X": machine.x_max, "Y": machine.y_max, "Z": 60.0}[axis]:
                 raise ValueError(f"outside the travel: {line}")
     return lines
 

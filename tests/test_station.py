@@ -89,6 +89,8 @@ def test_the_pencil_is_set_where_it_will_write(board):
     assert pen.down(5.0) < z < pen.up(5.0)
     with pytest.raises(legacy.PlotterError, match="cannot reach"):
         station.set_pen(5.0, 100, 10)                                   # behind the pencil's reach
+    with pytest.raises(legacy.PlotterError, match="cannot reach"):
+        station.set_pen(5.0, 30, 100)                                   # the coin pocket would meet the left Z screw
 
 
 PAGE = "; page\nG90\nG1 Z10.00 F600\nG0 X50.00 Y50.00 F6000\nG1 Z6.00 F600\nG1 X60.00 Y50.00 F1800\n; pause 0.01\nG1 Z10.00 F600\nM400\n"
@@ -103,7 +105,7 @@ def test_a_page_is_written_through_the_daemon(board, tmp_path):
     assert moves(board)[-2:] == ["G1 Z25.00 F600", "G0 X234.0 Y0 F6000"] and board.sent[-1] in ("M400", "M810 S0")
 
 
-@pytest.mark.parametrize("line", ["G1 X240 Y5 F900", "G1 X5 Y-1 F900", "G28", "M500", "G1 X1.0 Y1.0 F1800" + "0" * 60])
+@pytest.mark.parametrize("line", ["G1 X240 Y5 F900", "G1 X60 Y-1 F900", "G0 X44 Y50 F900", "G28", "M500", "G1 X1.0 Y1.0 F1800" + "0" * 60])
 def test_a_program_with_a_wrong_line_does_not_start(board, tmp_path, line):
     station.home()
     before = len(board.sent)

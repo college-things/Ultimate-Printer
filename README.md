@@ -57,7 +57,7 @@ Two TPU straps run from the plate's back edge over the page's margins to its fro
 
 The pencil floats on two thin leaves and is pressed down by coins. Writing goes 2 mm below the point of touch, so a soft or uneven cover makes no difference. `.venv/bin/python cad/float_holder.py` writes the part and checks that it clears the carriage. It prints on its front; the leaves must come out as single walls.
 
-The pen reaches about 209 mm down from the plate's back edge and not the first 18.
+The pen reaches about 209 mm down from the plate's back edge and not the first 18. At the left it stops about 38 mm from the plate's edge: further on, the pocket for the coins would leave the plate and meet the Z screw.
 
 ## Two things to know about this plotter
 
