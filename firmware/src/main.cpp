@@ -130,7 +130,7 @@ static bool canRun(const ParsedGCodeCommand& cmd) {
     switch (cmd.type) {
         case GCODE_G0: case GCODE_G1:
             return absolute_mode ? !planner.full() : planner.idle();
-        case GCODE_M114: case GCODE_M115: case GCODE_M119: case GCODE_M204: case GCODE_M220: case GCODE_M810:
+        case GCODE_M114: case GCODE_M115: case GCODE_M119: case GCODE_M203: case GCODE_M204: case GCODE_M220: case GCODE_M810:
             return true;
         default:
             planner.release();
@@ -556,6 +556,13 @@ void loop() {
                     serialHandler.sendOK();
                     break;
                 case GCODE_M400:
+                    serialHandler.sendOK();
+                    break;
+                case GCODE_M203:
+                    if (cmd.move.has_z) {
+                        float top = constrain(cmd.move.z_val, 1.0f, (float)TOP_VELOCITY_Z);
+                        planner.set_z(top, MAX_ACCEL_Z * max(1.0f, top / (float)MAX_VELOCITY_Z));
+                    }
                     serialHandler.sendOK();
                     break;
                 case GCODE_M204:

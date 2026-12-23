@@ -10,8 +10,8 @@
 //===========================================================================
 #define FIRMWARE_VERSION_MAJOR  1
 #define FIRMWARE_VERSION_MINOR  6
-#define FIRMWARE_VERSION_PATCH  0
-#define FIRMWARE_VERSION_STRING "1.6.0"
+#define FIRMWARE_VERSION_PATCH  1
+#define FIRMWARE_VERSION_STRING "1.6.1"
 #define BOARD_TYPE              "MKS_Gen_v1.4"
 
 //===========================================================================
@@ -89,6 +89,7 @@
 #define MAX_VELOCITY_XY 100.0   // 6000 mm/min rapid moves
 #define DEFAULT_DRAW_VELOCITY_XY 50.0 // 3000 mm/min default drawing speed
 #define MAX_VELOCITY_Z  5.0     // 300 mm/min: the same step rate the motors ran at before the steps/mm fix
+#define TOP_VELOCITY_Z  15.0    // the most M203 Z allows. It lasts until the board restarts; the acceleration grows with it
 
 // Jerk (mm/s - for trapezoidal velocity profiles, if used)
 // AccelStepper handles this internally, but conceptually for software limits

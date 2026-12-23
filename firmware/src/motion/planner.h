@@ -48,6 +48,7 @@ public:
     void set_position(const long steps[3]);
     void get_position(long steps[3]) const;
     void set_accel(float xy) { _limits.max_accel[0] = _limits.max_accel[1] = xy; }
+    void set_z(float velocity, float accel) { _limits.max_velocity[2] = velocity; _limits.max_accel[2] = accel; }
     float accel() const { return _limits.max_accel[0]; }
 
     // Interrupt side. Returns timer ticks until the next call; step_bits gets the axes to pulse now.

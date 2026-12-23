@@ -79,6 +79,10 @@ bool Homing::homeAxis(char axis) {
         long current_y = stepperControl.getCurrentYSteps();
         long current_z = stepperControl.getCurrentZSteps();
 
+        // What the count was where the switch closed: how far off, against the last homing, tells whether steps were lost.
+        long found = axis == 'X' ? current_x : axis == 'Y' ? current_y : current_z;
+        serialHandler.sendInfo((String(F("Homing ")) + String(axis) + F(": Switch at=") + String(found) + " steps").c_str());
+
         if (axis == 'X') {
             long home_pos = (HOME_DIR_X == 1) ? kinematics.mmToStepsX(X_MAX_POS) : 0;
             stepperControl.setCurrentPosition(home_pos, current_y, current_z);

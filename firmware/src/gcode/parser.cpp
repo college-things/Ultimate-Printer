@@ -161,6 +161,11 @@ ParsedGCodeCommand GCodeParser::parse(const char* raw_line) {
                     cmd.type = GCODE_M119;
                     break;
                 }
+                case 203: { // M203 Z<mm/s>
+                    cmd.type = GCODE_M203;
+                    cmd.move.has_z = extract_float_param(line_for_param_extraction, 'Z', cmd.move.z_val);
+                    break;
+                }
                 case 204: { // M204 S<mm/s^2>
                     cmd.type = GCODE_M204;
                     cmd.m220_args.has_s = extract_float_param(line_for_param_extraction, 'S', cmd.m220_args.s_val);

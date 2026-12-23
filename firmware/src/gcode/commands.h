@@ -26,6 +26,7 @@ enum GCodeType {
     GCODE_M114, // Get Current Position
     GCODE_M115, // Get Firmware Info
     GCODE_M119, // Get Endstop Status
+    GCODE_M203, // Set the top Z speed
     GCODE_M204, // Set XY acceleration
     GCODE_M220, // Set Speed Factor
     GCODE_M400, // Wait until every move is finished
