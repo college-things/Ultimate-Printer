@@ -31,6 +31,8 @@ struct EngineState: Decodable, Equatable, Sendable {
     var calibrated: Bool
     var pencil: String?
     var lift_speed: Double?
+    /// The pen in the holder reaches too low to find the Z switch with it.
+    var long_pen: Bool?
     var page: Page?
     var report: Report?
     var job: Job

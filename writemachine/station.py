@@ -154,14 +154,19 @@ def _check_firmware() -> None:
         raise legacy.PlotterError(f"the board runs firmware {'.'.join(map(str, version))}: flash firmware/ first")
 
 
+def too_long() -> bool:
+    """Whether the pen reaches so low that Z can't be homed with it in the holder."""
+    pen = Pen.load()
+    return pen.touched_mm is not None and pen.z_offset > GIVES
+
+
 def home(pen_out: bool = False) -> None:
     """MOVES. Up a little, X to the right beside the notebook, the bed back, and only there Z down to its switch.
 
     The plate must be free from X 205 on, and what lies left of that lower than 8 mm. A pencil in the holder comes down on the bare plate there."""
     _check_firmware()
-    pen = Pen.load()
-    if not pen_out and pen.touched_mm is not None and pen.z_offset > GIVES:
-        raise ValueError(f"the pen reaches {pen.z_offset:.1f} mm below the head's lowest place, more than its springs give: "
+    if not pen_out and too_long():
+        raise ValueError(f"the pen reaches {Pen.load().z_offset:.1f} mm below the head's lowest place, more than its springs give: "
                          "take it out before homing")
     send("G91", "G1 Z5 F300", "G90", "G28 X", "G28 Y", "G28 Z")
     if not homed():

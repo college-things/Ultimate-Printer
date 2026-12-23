@@ -93,6 +93,7 @@ class Engine:
                 pass
         return {"stage": self.stage(), "error": self.error, "said": self.said, "plotter": self.seen_plotter, "phone": self.seen_phone,
                 "calibrated": station.CAMERA.exists(), "pencil": self.pencil(), "lift_speed": station.Pen.load().lift_speed,
+                "long_pen": station.too_long(),
                 "page": self.page, "report": self.report, "job": self.job, "pictures": pictures,
                 "pages": self.pages.state() if self.pages else None, "swap": self.pages.swap if self.pages and self.doing else None}
 
@@ -151,6 +152,11 @@ class Engine:
         self.page = self.report = None
         station.home(ask.get("pen_out") is True)
 
+    def _resume(self, ask) -> None:
+        if ask.get("still") is not True:
+            raise Refused("say first that nothing moved the head")
+        station.resume()
+
     def _calibrate(self, ask) -> None:
         found = station.calibrate()
         self.said = f"{found['plate_off_square_mm']} mm"
@@ -189,7 +195,8 @@ class Engine:
         self.folder.mkdir(parents=True, exist_ok=True)
         text = self.folder / "text.txt"
         text.write_text(ask["text"])
-        self.laid_out = {"hand": ask.get("hand", ""), "size": float(ask.get("size", 1)), "seed": int(ask.get("seed", 1))}
+        self.laid_out = {"hand": ask.get("hand", ""), "size": float(ask.get("size", 1)), "width": float(ask.get("width", 1)),
+                         "lines": float(ask.get("lines", 1)), "seed": int(ask.get("seed", 1))}
         self.report = station.prepare(text, self.folder, rows=ask.get("rows", ""), height=ask.get("height"), **self.laid_out)
 
     def _write(self, ask) -> None:
@@ -204,7 +211,7 @@ class Engine:
             awake.terminate()
 
 
-ACTIONS = {"connect", "home", "calibrate", "find", "set_pen", "park", "test_pen", "test_lifts", "plan", "write"}
+ACTIONS = {"connect", "home", "resume", "calibrate", "find", "set_pen", "park", "test_pen", "test_lifts", "plan", "write"}
 
 
 def serve(engine: Engine, port: int = PORT) -> ThreadingHTTPServer:

@@ -100,6 +100,29 @@ def test_a_notebook_that_moved_is_not_written_on(desk, board):  # noqa: F811
     assert "G1 X60.00 Y50.00 F1800" not in board.sent
 
 
+def test_the_layout_asked_for_reaches_every_page(desk, board, monkeypatch):  # noqa: F811
+    asked = []
+    prepare = station.prepare
+    monkeypatch.setattr(station, "prepare", lambda *a, **k: asked.append(k) or prepare(*a, **k))
+    do(desk, action="home", clear=True)
+    do(desk, action="plan", text="hello", hand="handwriting", size=0.7, width=0.8, lines=0.5)
+    wanted = {"hand": "handwriting", "size": 0.7, "width": 0.8, "lines": 0.5, "seed": 1}
+    assert wanted.items() <= asked[0].items() and desk.laid_out == wanted
+
+
+def test_a_long_pen_goes_on_from_the_height_it_was_left_at(desk, board, monkeypatch):  # noqa: F811
+    assert not desk.state()["long_pen"]
+    pen = station.Pen.load()
+    pen.touched_mm, pen.z_offset = 1.0, station.GIVES + 2
+    pen.save()
+    assert desk.state()["long_pen"]
+    assert "take it out" in do(desk, action="home", clear=True)["error"]
+    assert "nothing moved" in do(desk, action="resume")["error"]
+    went = []
+    monkeypatch.setattr(station, "resume", lambda: went.append(1))
+    assert do(desk, action="resume", still=True)["error"] == "" and went
+
+
 def test_sleeping_motors_mean_home_is_lost(desk, board):  # noqa: F811
     do(desk, action="home", clear=True)
     board.queue.append(b"// Steppers auto-disabled due to idle timeout.\n")

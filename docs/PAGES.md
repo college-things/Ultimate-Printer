@@ -31,6 +31,8 @@ Rule above all others: from the end of `write` to the end of `starting` nothing 
 
 `POST /do` gains `{"action": "write", "all": true}` (go on until the text ends), `{"action": "continue"}` (the page has been changed, look now) and `{"action": "finish"}` (enough pages; keep the rest of the text). `stop` works in every stage.
 
+`{"action": "plan"}` takes `text`, `hand`, `size`, `width`, `lines` and `seed`; all but the text hold for the pages after the first as well. `{"action": "resume", "still": true}` goes on after the motors slept with a pen in the holder that is too long to home with (`long_pen` in the state), and only when a person has seen that nothing moved the head.
+
 ## Board, firmware 2.0
 
 Everything 1.6.1 does stays as it is. New, all answered with `ok` at once, also while moves are queued, without waiting for them:

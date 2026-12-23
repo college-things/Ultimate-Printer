@@ -37,6 +37,7 @@ enum Studio {
     private static let shots: [Shot] = [
         Shot(name: "01-offline-disconnected", scene: "disconnected"),
         Shot(name: "02-not-homed", scene: "not_homed"),
+        Shot(name: "02-not-homed-long-pen", scene: "long-pen", size: small),
         Shot(name: "03-calibrate", scene: "calibrate"),
         Shot(name: "04-find", scene: "find", size: small),
         Shot(name: "05-pencil", scene: "pencil"),

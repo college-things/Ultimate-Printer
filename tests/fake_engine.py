@@ -267,8 +267,8 @@ class Fake:
             self.set(stage="page", page=page, error="no answer to G1", job={"state": "failed", "percent": 31})
         elif name == "disconnected":
             self.set(stage="disconnected", plotter={"connected": False, "homed": False}, phone={"connected": False, "trouble": "the phone is not plugged in"})
-        elif name == "not_homed":
-            self.set(stage="not_homed", plotter={"connected": True, "homed": False})
+        elif name in ("not_homed", "long-pen"):
+            self.set(stage="not_homed", plotter={"connected": True, "homed": False}, long_pen=name == "long-pen")
         elif name == "calibrate":
             self.put("live", cv2.rotate(bed(page=False), cv2.ROTATE_180))
             self.set(calibrated=False, pencil="none")

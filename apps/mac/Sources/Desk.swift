@@ -5,6 +5,7 @@ struct Desk: View {
     let engine: Engine
     @AppStorage("text") private var text = ""
     @AppStorage("size") private var size = 1.0
+    @AppStorage("hand") private var hand = Hand.neat
     @State private var shown: Show.Tab
     @State private var question: Question?
     @State private var seed = 1
@@ -16,29 +17,40 @@ struct Desk: View {
         _shown = State(initialValue: tab ?? .live)
     }
 
+    enum Hand: String, CaseIterable {
+        case neat, own
+        var name: String { self == .neat ? "Аккуратный" : "Как в моих тетрадях" }
+        /// What the engine is asked for. The writer's own hand is written as it is on paper: small, narrow, on every row.
+        func layout(size: Double) -> [String: any Sendable] {
+            self == .neat ? ["hand": "neat-hand", "size": size] : ["hand": "handwriting", "size": size * 0.7, "width": 0.8, "lines": 0.5]
+        }
+    }
+
     /// Things only a person at the machine can answer before it moves.
     enum Question: String, Identifiable {
-        case home, calibrate, pencil, marks, lifts
+        case home, still, calibrate, pencil, marks, lifts
         var id: String { rawValue }
         var title: String {
             switch self {
             case .home: "Справа от тетради свободно?"
+            case .still: "Голову не двигали?"
             case .calibrate: "Стол пустой?"
             case .pencil: "Держатель пустой?"
             case .marks: "Место для пробы свободно?"
             case .lifts: "Справа от тетради свободно?"
             }
         }
-        func detail(pencilIn: Bool) -> String {
+        func detail(pencilIn: Bool, longPen: Bool) -> String {
             switch self {
-            case .home: "Головка уйдёт вправо и опустится до самого стола. Последние 3 см справа должны быть пустыми, тетрадь не свисает и не толще 8 мм: толстую клади после. " + (pencilIn ? "Карандаш оставь так, как вставил." : "Вынь карандаш из держателя.")
+            case .home: "Головка уйдёт вправо и опустится до самого стола. Последние 3 см справа должны быть пустыми, тетрадь не свисает и не толще 8 мм: толстую клади после. " + (longPen ? "Вынь ручку: она длиннее, чем можно. Потом вставь её заново." : pencilIn ? "Карандаш оставь так, как вставил." : "Вынь карандаш из держателя.")
+            case .still: "Ручка остаётся в держателе. Плоттер найдёт дом только по столу и вбок, а высоту возьмёт прежнюю. Если голову поднимали или опускали рукой, жми «Нет»."
             case .calibrate: "Телефон снимет голый стол и запомнит масштаб. Убери тетрадь и ремни."
             case .pencil: "Головка встанет над страницей на высоте касания. Вставь карандаш до бумаги и зажми винтами."
             case .marks: "Карандаш поставит 9 чёрточек и 5 крестиков в середине нижней части страницы, 5 × 2 см."
             case .lifts: "Головка справа от тетради 60 раз быстро поднимется и опустится. Если моторы успевают, писать будет быстрее."
             }
         }
-        var button: String { self == .calibrate ? "Да, снимай" : "Да, поехали" }
+        var button: String { self == .calibrate ? "Да, снимай" : self == .still ? "Не двигали" : "Да, поехали" }
     }
 
     private var state: EngineState? { engine.state }
@@ -66,7 +78,7 @@ struct Desk: View {
         .confirmationDialog(question?.title ?? "", isPresented: Binding(get: { question != nil }, set: { if !$0 { question = nil } }), presenting: question) { asked in
             Button(asked.button) { answer(asked) }
             Button("Нет", role: .cancel) {}
-        } message: { Text($0.detail(pencilIn: state?.pencil != "none")) }
+        } message: { Text($0.detail(pencilIn: state?.pencil != "none", longPen: state?.long_pen == true)) }
     }
 
     // MARK: The panel
@@ -112,6 +124,7 @@ struct Desk: View {
             .overlay(alignment: .topLeading) {
                 if text.isEmpty { Text("Вставь текст конспекта").foregroundStyle(.tertiary).padding(.horizontal, 13).padding(.vertical, 8).allowsHitTesting(false) }
             }
+        Picker("Почерк", selection: $hand) { ForEach(Hand.allCases, id: \.self) { Text($0.name) } }
         HStack {
             Text("Размер")
             Slider(value: $size, in: 0.8...1.4, step: 0.05)
@@ -139,7 +152,11 @@ struct Desk: View {
         switch stage {
         case "offline": Working("Запускаю движок")
         case "disconnected": Big("Подключить плоттер") { engine.act("connect") }
-        case "not_homed": Big("Искать дом") { question = .home }
+        case "not_homed":
+            if state?.long_pen == true {
+                Big("Продолжить с этой ручкой") { question = .still }
+                Button("Искать дом без ручки") { question = .home }.buttonStyle(Wide())
+            } else { Big("Искать дом") { question = .home } }
         case "homed", "page", "finished":
             if state?.calibrated == false { Big("Снять пустой стол") { question = .calibrate } }
             else if state?.pencil != "learned", paper == nil { Big("Найти страницу") { engine.act("find") } }
@@ -170,7 +187,7 @@ struct Desk: View {
         }
     }
 
-    private static let doing = ["connect": "Подключаю", "home": "Ищу дом", "calibrate": "Снимаю стол", "find": "Ищу страницу", "plan": "Раскладываю текст",
+    private static let doing = ["connect": "Подключаю", "home": "Ищу дом", "resume": "Ищу дом", "calibrate": "Снимаю стол", "find": "Ищу страницу", "plan": "Раскладываю текст",
                                 "set_pen": "Подвожу держатель", "park": "Отъезжаю", "test_pen": "Пробую карандаш", "test_lifts": "Проверяю подъём"]
 
     private var ready: Bool { !engine.busy && state?.plotter.homed == true }
@@ -198,11 +215,12 @@ struct Desk: View {
         return parts.map { $0 + "." }.joined(separator: " ")
     }
 
-    private func plan() { engine.act("plan", ["text": text, "size": size, "seed": seed]) }
+    private func plan() { engine.act("plan", hand.layout(size: size).merging(["text": text, "seed": seed]) { $1 }) }
 
     private func answer(_ asked: Question) {
         switch asked {
-        case .home: engine.act("home", ["clear": true])
+        case .home: engine.act("home", ["clear": true, "pen_out": state?.long_pen == true])
+        case .still: engine.act("resume", ["still": true])
         case .calibrate: engine.act("calibrate")
         case .pencil: engine.act("set_pen", ["paper": paper ?? 5])
         case .lifts: engine.act("test_lifts", ["speed": 10])

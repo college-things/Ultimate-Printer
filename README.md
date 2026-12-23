@@ -53,13 +53,13 @@ To write a page again exactly as it was once written by hand, give a photo of it
 .venv/bin/wm copy photo.jpg --part=0,0,29,15 --at 0,2 --out out/copy   # every stroke in the same place among the squares
 ```
 
-`--size 0.7 --width 0.8 --lines 0.5` make `wm note` write small and narrow on every row of squares, as people do in maths.
+`--size 0.7 --width 0.8 --lines 0.5` make `wm note` write small and narrow on every row of squares, as people do in maths. In the Mac window "Как в моих тетрадях" does the same, on every page of a long text.
 
 A notebook may lie a millimetre lower on one side, and the writing goes blank there. Two `test-pen` rows, one on each side, tell; give both to `note` or `copy` as `--touch x,y,mm --touch x,y,mm`.
 
 `wm draw picture.jpg` turns a landscape photo into pen lines: the sky and the ground hatched as dark as they are, the clouds left white, their edges and the grass drawn over.
 
-After ten idle minutes the motors sleep and the machine forgets where it is. With a pen in the holder that reaches too low to home Z, and if nothing moved the head up or down since, `wm home --still-at 25` finds X and Y again and keeps the height it was parked at.
+After ten idle minutes the motors sleep and the machine forgets where it is. With a pen in the holder that reaches too low to home Z, and if nothing moved the head up or down since, `wm home --still-at 25` finds X and Y again and keeps the height it was parked at. In the Mac window that is "Продолжить с этой ручкой".
 
 `wm go` checks every line against the machine's travel before anything moves, and refuses to start before homing.
 
