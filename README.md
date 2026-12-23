@@ -8,14 +8,14 @@ text ─ Inkwell writes it on the page the phone sees ─ G-code ─ plotter ─
 
 It joins three projects: the plotter and its firmware from [Pen-Plotter](https://github.com/deviverr/Pen-Plotter), the stroke pipeline from the Write Machine project, and Inkwell.
 
-## State, 22 December 2026
+## State, 23 December 2026
 
 | Part | State |
 |---|---|
-| Firmware 1.6.0 | On the board. Joins moves without stopping, lifts the pen if the computer falls silent, stops at once on `M410`. Checked on the host (`firmware/test/run.sh`) and with an empty holder. |
+| Firmware 1.6.1 | On the board. Joins moves without stopping, lifts the pen if the computer falls silent, stops at once on `M410`, lifts at the speed `M203 Z` sets. Checked on the host (`firmware/test/run.sh`) and, as 1.6.0, with an empty holder; the faster lift has not been tried yet. |
 | Phone app (`apps/eye-android`) | Works: a full photo in 0.15 s, focus and exposure held over 100 photos, a tap on its screen stops the pen. |
 | iPad app (`apps/eye-ios`) | Works: a full photo in about a second, a side view of the machine. |
-| Mac window (`apps/mac`) | Builds, starts the engine and reaches the plotter and the phone. Its buttons have not been tried yet. |
+| Mac window (`apps/mac`) | Builds, starts the engine and reaches the plotter and the phone. Leads through the first page step by step; every screen was checked against a stand-in for the engine. Its buttons have not moved the real machine yet. |
 | Engine (`writemachine/station.py`) | Tested against a stand-in for the board, and with Inkwell on a real photo. |
 | Inkwell's G-code for the page on the bed | Works on photos from the phone: finds the page, its height (to about 1 mm) and its free rows, and writes a checked program in about 3 s. Squared paper only. |
 | Head with a floating pencil (`cad/float_holder.py`) | Rebuilt on the old head's own base and switch arm, and laid over a photo of the real one. To be printed. The first print was a mirror image, with a peg too thick for the bore: do not use it. |
@@ -36,6 +36,7 @@ Once, and again whenever the phone or the pencil has moved:
 .venv/bin/wm page                       # moves. Says how high the page lies and which rows are free
 .venv/bin/wm set-pen --paper 5.0        # moves. Drop the pencil in until it stands on the paper, tighten it
 .venv/bin/wm test-pen --paper 5.0 --at 60,150 --learn   # a few marks: finds where the tip is and when it touches
+.venv/bin/wm test-lifts --speed 10                     # once: a faster lift, kept only if the motors lose no step (a page then takes about a third less time)
 ```
 
 Then for every page:
@@ -61,7 +62,7 @@ The pen reaches about 209 mm down from the plate's back edge and not the first 1
 ## Two things to know about this plotter
 
 1. **Opening its serial port restarts the board**, and it forgets where it is. `wm connect` holds the port for everyone.
-2. **Never use it with firmware before 1.6.** `G28 X` homed all three axes, so Z went down on whatever lay on the bed. The commands refuse to move with an older version.
+2. **Never use it with firmware before 1.6.1.** Before 1.6 `G28 X` homed all three axes, so Z went down on whatever lay on the bed. The commands refuse to move with an older version.
 
 Build the firmware with `pio run` in `firmware/`.
 

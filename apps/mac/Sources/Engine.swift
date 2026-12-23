@@ -15,6 +15,8 @@ struct EngineState: Decodable, Equatable {
     var plotter: Plotter
     var phone: Phone
     var calibrated: Bool
+    var pencil: String?
+    var lift_speed: Double?
     var page: Page?
     var report: Report?
     var job: Job
@@ -28,7 +30,8 @@ final class Engine {
     private(set) var refusal = ""
     var watchingLive = true
 
-    private let address = URL(string: "http://127.0.0.1:8770")!
+    /// Another port, for trying the window out: `-port 8771` on the command line.
+    private let address = URL(string: "http://127.0.0.1:\(UserDefaults.standard.integer(forKey: "port") == 0 ? 8770 : UserDefaults.standard.integer(forKey: "port"))")!
     private var loaded: [String: Double] = [:]
     private var started = false
     private var process: Process?
@@ -51,8 +54,10 @@ final class Engine {
     /// The live picture, apart from the state: a slow phone must not hold up the Stop button.
     func runLive() async {
         while !Task.isCancelled {
-            if watchingLive, state?.phone.connected == true, let image = await image("live") { pictures["live"] = image }
-            try? await Task.sleep(for: .milliseconds(400))
+            // Every frame costs the phone's battery, so none is asked for that nobody sees.
+            let seen = UserDefaults.standard.string(forKey: "picture") != nil || NSApp.windows.contains { $0.isVisible && $0.occlusionState.contains(.visible) }
+            if watchingLive, seen, state?.phone.connected == true, let image = await image("live") { pictures["live"] = image }
+            try? await Task.sleep(for: .milliseconds(busy ? 400 : 2000))
         }
     }
 

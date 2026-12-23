@@ -10,8 +10,22 @@ struct UltimatePrinterApp: App {
                 .frame(minWidth: 900, minHeight: 620)
                 .task { await engine.run() }
                 .task { await engine.runLive() }
+                .task { await Snapshot.takeIfAsked() }
         }
         .defaultSize(width: 1120, height: 780)
+    }
+}
+
+/// `-picture /path.png` on the command line: saves the window as it looks after a few seconds, and quits.
+@MainActor enum Snapshot {
+    static func takeIfAsked() async {
+        guard let path = UserDefaults.standard.string(forKey: "picture") else { return }
+        try? await Task.sleep(for: .seconds(4))
+        if let view = NSApp.windows.first(where: { $0.isVisible })?.contentView, let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+            view.cacheDisplay(in: view.bounds, to: image)
+            try? image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+        }
+        NSApp.terminate(nil)
     }
 }
 
@@ -25,7 +39,7 @@ struct Desk: View {
 
     /// Things only a person at the machine can answer before it moves.
     enum Question: String, Identifiable {
-        case home, calibrate, pencil, marks
+        case home, calibrate, pencil, marks, lifts
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -33,6 +47,7 @@ struct Desk: View {
             case .calibrate: "Стол пустой?"
             case .pencil: "Держатель пустой?"
             case .marks: "Место для пробы свободно?"
+            case .lifts: "Справа от тетради свободно?"
             }
         }
         var detail: String {
@@ -41,6 +56,7 @@ struct Desk: View {
             case .calibrate: "Телефон снимет голый стол и запомнит масштаб. Убери тетрадь и ремни."
             case .pencil: "Головка встанет над страницей на высоте касания. Вставь карандаш до бумаги и зажми винтами."
             case .marks: "Карандаш поставит 9 чёрточек и 5 крестиков в середине нижней части страницы, 5 × 2 см."
+            case .lifts: "Головка справа от тетради 60 раз быстро поднимется и опустится. Если моторы успевают, писать будет быстрее."
             }
         }
         var button: String { self == .calibrate ? "Да, снимай" : "Да, поехали" }
@@ -73,7 +89,7 @@ struct Desk: View {
                 Light(on: state?.plotter.connected == true, warn: state?.plotter.homed == false, name: "Плоттер",
                       note: state?.plotter.connected != true ? "не подключён" : state?.plotter.homed == true ? "готов" : "не знает, где дом")
                 Light(on: state?.phone.connected == true, warn: state?.phone.trouble != nil, name: "Телефон",
-                      note: state?.phone.connected == true ? "видит стол" + (state?.phone.battery.map { ", заряд \($0) %" } ?? "") : state?.phone.trouble ?? "нет связи")
+                      note: state?.phone.connected == true ? "видит стол" + (state?.phone.battery.map { ", заряд \($0) %" } ?? "") : state?.phone.trouble.map(Said.plainly) ?? "нет связи")
                 Light(on: state?.page != nil || state?.report != nil, warn: false, name: "Тетрадь", note: pageNote)
             }
             Divider()
@@ -100,6 +116,7 @@ struct Desk: View {
                 Divider()
                 Button("Вставить карандаш") { question = .pencil }.disabled(!ready || paper == nil)
                 Button("Пробные штрихи") { question = .marks }.disabled(!ready || paper == nil)
+                Button("Ускорить подъём") { question = .lifts }.disabled(!ready)
                 Button("Отъехать") { engine.act("park") }.disabled(!ready)
             }
             .menuStyle(.borderlessButton).fixedSize()
@@ -113,7 +130,11 @@ struct Desk: View {
         case "disconnected": Big("Подключить плоттер") { engine.act("connect") }
         case "not_homed": Big("Искать дом") { question = .home }
         case "homed", "page":
-            if state?.calibrated == false { Big("Снять пустой стол") { question = .calibrate } } else {
+            if state?.calibrated == false { Big("Снять пустой стол") { question = .calibrate } }
+            else if state?.pencil != "learned", paper == nil { Big("Найти страницу") { engine.act("find") } }
+            else if state?.pencil == "none" { Big("Вставить карандаш") { question = .pencil } }
+            else if state?.pencil == "set" { Big("Пробные штрихи") { question = .marks } }
+            else {
                 Big("Разложить на странице") { plan() }.disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         case "planned":
@@ -125,21 +146,21 @@ struct Desk: View {
         case "write":
             VStack(alignment: .leading, spacing: 8) {
                 ProgressView(value: Double(state?.job.percent ?? 0), total: 100) { Text("Пишу, \(state?.job.percent ?? 0) %") }
-                Button(role: .destructive) { engine.act("stop") } label: { Label("Стоп", systemImage: "stop.fill").frame(maxWidth: .infinity) }
-                    .controlSize(.extraLarge).buttonStyle(.borderedProminent).tint(.red).keyboardShortcut(.escape, modifiers: [])
+                Button(role: .destructive) { engine.act("stop") } label: { Label("Стоп", systemImage: "stop.fill") }
+                    .buttonStyle(Wide(colour: .red)).keyboardShortcut(.escape, modifiers: [])
             }
         default: Working(Self.doing[stage] ?? "Работаю")
         }
     }
 
     private static let doing = ["connect": "Подключаю", "home": "Ищу дом", "calibrate": "Снимаю стол", "find": "Ищу страницу", "plan": "Раскладываю текст",
-                                "set_pen": "Подвожу держатель", "park": "Отъезжаю", "test_pen": "Пробую карандаш"]
+                                "set_pen": "Подвожу держатель", "park": "Отъезжаю", "test_pen": "Пробую карандаш", "test_lifts": "Проверяю подъём"]
 
     private var ready: Bool { !engine.busy && state?.plotter.homed == true }
     private var paper: Double? { state?.page?.height_mm }
     private var message: String? {
-        if !engine.refusal.isEmpty { return engine.refusal }
-        if let error = state?.error, !error.isEmpty { return error }
+        if !engine.refusal.isEmpty { return Said.plainly(engine.refusal) }
+        if let error = state?.error, !error.isEmpty { return Said.plainly(error) }
         return state?.job.state == "stopped" ? "Остановлено, карандаш поднят" : nil
     }
     private var pageNote: String {
@@ -164,6 +185,7 @@ struct Desk: View {
         case .home: engine.act("home", ["clear": true])
         case .calibrate: engine.act("calibrate")
         case .pencil: engine.act("set_pen", ["paper": paper ?? 5])
+        case .lifts: engine.act("test_lifts", ["speed": 10])
         case .marks: engine.act("test_pen", ["paper": paper ?? 5, "x": 75, "y": 170])
         }
     }
@@ -212,7 +234,21 @@ private struct Big: View {
     let title: String, action: () -> Void
     init(_ title: String, action: @escaping () -> Void) { self.title = title; self.action = action }
     var body: some View {
-        Button(action: action) { Text(title).frame(maxWidth: .infinity) }.controlSize(.extraLarge).buttonStyle(.borderedProminent)
+        Button(title, action: action).buttonStyle(Wide(colour: .accentColor))
+    }
+}
+
+/// The one thing to do next. It keeps its colour when another window is in front: Stop has to be found at a glance.
+private struct Wide: ButtonStyle {
+    let colour: Color
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.headline).foregroundStyle(enabled ? Color.white : Color.gray)
+            .frame(maxWidth: .infinity, minHeight: 40)
+            .background(enabled ? colour : Color.gray.opacity(0.22), in: .rect(cornerRadius: 10))
+            .opacity(configuration.isPressed ? 0.75 : 1)
+            .contentShape(.rect)
     }
 }
 
