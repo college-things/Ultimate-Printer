@@ -27,6 +27,7 @@ def page(board, tmp_path, monkeypatch):  # noqa: F811
     """A page planned for paper that is 2 mm high everywhere, and a pen that leaves ink only where it reaches the real one."""
     monkeypatch.setattr(station, "CAMERA", tmp_path / "camera.json")
     CAMERA.save(tmp_path / "camera.json")
+    monkeypatch.setattr(feel, "BIAS", tmp_path / "bias.json")
     pen = station.Pen(dx=-11, dy=19, z_offset=6.2)
     pen.save()
     words, lines = [], ["G90", "G1 Z10.700 F600"]
@@ -59,16 +60,16 @@ def test_the_arch_is_found_and_the_writing_follows_it(page, board):  # noqa: F81
     touches = feel.feel(page)
     assert len(touches) >= 6
     for x, y, height in touches:
-        assert height == pytest.approx(arch(x, y), abs=feel.STEP / 2 + 0.1)
+        assert height == pytest.approx(arch(x, y) - feel.STEP / 2, abs=feel.STEP / 2 + 0.1)
     pen, x, y, z, down = station.Pen.load(), 0, 0, 0, []
     for line in station.check(page / "job.gcode"):
         if line[0] == "G" and " X" in line:
             x, y, z = (float(part[1:]) for part in line.split()[1:4])
             if line.startswith("G1") and len(line.split()) == 5:
                 down.append((*pen.tip(np.array([[x, y]]))[0], z))
-    down = np.array([d for d in down if d[2] - arch(d[0], d[1]) < 8])
+    down = np.array([d for d in down if d[2] - arch(d[0], d[1]) < 6])   # a lifted pen is 8 mm up
     # The pen is pressed 2 mm everywhere. Left on level paper it would have been 7 mm too low beside the fold, and gives 4.
-    assert np.abs(down[:, 2] - pen.z_offset + 2 - arch(down[:, 0], down[:, 1])).max() < 0.5
+    assert np.abs(down[:, 2] - pen.z_offset + 2 + feel.STEP / 2 - arch(down[:, 0], down[:, 1])).max() < 0.5
 
 
 def test_marks_lie_inside_the_letters(page, board):  # noqa: F811
@@ -127,3 +128,15 @@ def test_the_written_page_tells_how_far_the_pen_slipped(page):
     assert feel.settle(page, paper) is None and station.Pen.load().dx == -11
     assert feel.settle(page, drawn) == pytest.approx((1.05, 0.75), abs=0.16)
     assert (station.Pen.load().dx, station.Pen.load().dy) == pytest.approx((-9.95, 19.75), abs=0.16)
+
+
+def test_the_next_page_is_felt_for_from_nearer(page, monkeypatch):
+    """What the first page taught about the photo's error saves rounds on the second, and finds the same heights."""
+    rounds, first = [], feel.feel(page)
+    monkeypatch.setattr(feel, "BIAS", page / "known.json")
+    feel.BIAS.write_text("1.0")                           # here the paper lies higher than the photo said
+    again = feel.feel(page, lambda number, *_: rounds.append(number))
+    assert len(again) >= 6
+    for x, y, height in again:
+        near = min(first, key=lambda t: np.hypot(t[0] - x, t[1] - y))
+        assert height == pytest.approx(near[2], abs=feel.STEP + 0.6)

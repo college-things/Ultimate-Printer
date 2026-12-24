@@ -32,6 +32,8 @@ HIGHEST = 11.0                  # mm; a higher notebook does not go under the he
 BELOW = 4.0                     # how much lower than the photo says the last round may be: as far as the pen's springs give way
                                 # (a thick notebook lay 2.5 mm lower than its photo said)
 INK = 8.0                       # grey levels a mark must be darker than the paper around it; where nothing was written it stays under 4
+NEAR = 3.0                      # mm above the paper, as far as the last page tells, at which the search begins
+BIAS = station.OUT / "photo-bias.json"   # how much higher than the photo says the paper was, on the last page
 SLIP = 2.4                      # mm the pen may have slipped in its holder since it was calibrated
 REACH = 80.0                    # mm over which the surface may bend
 
@@ -43,6 +45,7 @@ class Spot:
     guess: float                # height there, from the photo
     top: float = 0.0            # the first height tried
     found: float | None = None
+    start: int = 0              # the round in which it is tried first
 
     def at(self, height: float, camera: Camera) -> np.ndarray:
         """Where on the bed it is if the paper lies this high there."""
@@ -171,12 +174,19 @@ def settle(folder: Path, after: np.ndarray) -> tuple[float, float] | None:
     return slip
 
 
+def _bias() -> float | None:
+    try:
+        return float(json.loads(BIAS.read_text()))
+    except (OSError, ValueError, TypeError):
+        return None
+
+
 def _round(spots: list[tuple[Spot, float]], wet: Spot | None, pen: station.Pen, camera: Camera) -> list[str]:
     """One round: each piece there and back twice at its height, above the highest page in between."""
     over = pen.touch(HIGHEST + 2.5)                       # all pieces lie between the straps, which are higher
     lines = ["G90", f"G1 Z{station.PARK_Z:.2f} F600"]
     # A gel pen that hung in the air for a while leaves nothing at first; it starts on a mark that is there already.
-    for spot, height in ([(wet, wet.found - STEP)] if wet else []) + spots:
+    for spot, height in ([(wet, wet.found - STEP / 2)] if wet else []) + spots:
         path = station._to_machine(spot.at(height + STEP / 2, camera), pen)
         there = [f"G1 X{x:.2f} Y{y:.2f} F900" for x, y in path]
         lines += [f"G0 X{path[0][0]:.2f} Y{path[0][1]:.2f} F6000", f"G1 Z{pen.touch(height):.2f} F480",
@@ -190,21 +200,28 @@ def feel(folder: Path, told=None) -> list[tuple[float, float, float]]:
     Returns the places that were touched: x, y and the paper's height, in millimetres."""
     station._need_home()
     pen, camera, strokes = station.Pen.load(), Camera.load(station.CAMERA), _strokes(folder)
-    spots = choose(pieces(strokes, camera))
+    spare = pieces(strokes, camera)
+    spots = choose(spare)
+    spare = [s for s in spare if not any(s is t for t in spots)]
     if not spots:
         raise ValueError("there is no line on this page that is long enough to feel the paper with")
+    # The photo is off by much the same from page to page. Once that is known the search begins nearer to the paper.
+    known = _bias()
     for spot in spots:
-        spot.top = min(HIGHEST, max(spot.guess + ABOVE, 6.0))
+        spot.top = min(HIGHEST, max(spot.guess + ABOVE, 6.0) if known is None else max(spot.guess + known + NEAR, 2.0))
     before = station.photograph(folder / "feel-0.jpg")
     planned = folder / "bed.jpg"
     if planned.exists() and station.moved(cv2.imread(str(planned)), before, camera) > 0.5:
         raise ValueError("the notebook has moved since the text was laid out: lay it out again")
-    rounds = int(np.ceil(max(s.top - s.guess + BELOW for s in spots) / STEP)) + 1
+    lowest = max(BELOW, NEAR - (known or 0) - STEP)
+    rounds = int(np.ceil(max(s.top - s.guess + lowest for s in spots) / STEP)) + 1
     wet: Spot | None = None
-    for number in range(rounds + 4):
+    number = -1
+    while True:
+        number += 1
         # Where the paper was met it lay lower than the photo said: elsewhere it is looked for as low and a little lower.
-        below = max([BELOW, *(s.guess - s.found + 2 * STEP for s in spots if s.found is not None)])
-        now = [(s, s.top - number * STEP) for s in spots if s.found is None and s.top - number * STEP > max(-1.0, s.guess - below)]
+        below = max([lowest, *(s.guess - s.found + 2 * STEP for s in spots if s.found is not None)])
+        now = [(s, h) for s in spots if s.found is None and (h := s.top - (number - s.start) * STEP) > max(-1.0, s.guess - below)]
         if not now:
             break
         if told:
@@ -218,14 +235,28 @@ def feel(folder: Path, told=None) -> list[tuple[float, float, float]]:
         for spot, height in now:
             strength, uneven = ink(before, after, spot, height + STEP / 2, camera)
             if strength > max(INK, 2.5 * uneven):
-                spot.found = height + STEP / 2
+                spot.found = height           # where it left ink, not where it may first have grazed: writing was too faint so
                 wet = wet or spot
+                if number == spot.start and spot.top < HIGHEST and spare:
+                    # It touched at once: the paper is as high as this or higher. A piece close by is tried from further up.
+                    middle = spot.seen.mean(axis=0)
+                    near = min(spare, key=lambda s: abs(np.hypot(*(s.seen.mean(axis=0) - middle)) - 7))
+                    if np.hypot(*(near.seen.mean(axis=0) - middle)) < 2 * APART:
+                        near.top, near.start = min(HIGHEST, spot.top + ABOVE), number + 1
+                        spare = [s for s in spare if s is not near]
+                        spots = [s for s in spots if s is not spot] + [near]
     found = [s for s in spots if s.found is not None]
     if len(found) < min(3, len(spots)):
         raise ValueError(f"the pen left ink in only {len(found)} of {len(spots)} places: is it open, and is the notebook under it?")
     bend(folder, surface(strokes, camera), surface(strokes, camera).through(found), pen, camera)
     touches = [(*s.at(s.found, camera).mean(axis=0).round(2).tolist(), round(s.found, 2)) for s in found]
     (folder / "touches.json").write_text(json.dumps(touches))
+    # A mark in the very first round says only that the paper is not lower: nothing to learn from.
+    sure = [s.found - s.guess for s in found if s.found < s.top]
+    if len(sure) >= 3:
+        BIAS.write_text(json.dumps(round(float(np.clip(np.median(sure), -3.0, 1.0)), 2)))
+    elif BIAS.exists():
+        BIAS.unlink()                                     # it began too low: the next page is looked for from high up again
     return touches
 
 
