@@ -28,10 +28,13 @@ import numpy as np
 
 from . import bed, daemon, legacy
 from .eyes import EyeError, PixelEye
+from .height import lower_to_known
 from .registration import Camera, apply_homography
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "out"
+PARKED = OUT / "parked.jpg"
+CLEAR = 15.0                    # mm up from the paper: enough for a pen to pass over everything
 LEFT_LOW = OUT / "height-unknown"       # there while a program runs, and after one that was cut off
 CAMERA = ROOT / "config" / "camera.json"
 PLATE = CAMERA.with_name("plate.jpg")          # the empty plate, with its map beside it: its scratches tell where it is
@@ -143,6 +146,11 @@ def send(*lines: str) -> list[list[str]]:
 
 
 def homed() -> bool:
+    """Whether the head knows where it is. After a power cut in the middle of writing the board may say so and be wrong."""
+    return not LEFT_LOW.exists() and _board_homed()
+
+
+def _board_homed() -> bool:
     state = " ".join(send("M503")[0])
     return "Homed: X:true Y:true Z:true" in state and not daemon.ask({"do": "status"})["slept"]
 
@@ -176,7 +184,7 @@ def home(pen_out: bool = False) -> None:
         raise ValueError(f"the pen reaches {Pen.load().z_offset:.1f} mm below the head's lowest place, more than its springs give: "
                          "take it out before homing")
     send("G91", "G1 Z5 F300", "G90", "G28 X", "G28 Y", "G28 Z")
-    if not homed():
+    if not _board_homed():
         raise legacy.PlotterError("homing failed: see the messages on the plotter")
     LEFT_LOW.unlink(missing_ok=True)
     send(f"M203 Z{Pen.load().lift_speed:g}", f"G1 Z{PARK_Z:.2f} F600", "M400")
@@ -188,14 +196,43 @@ def resume(z: float = PARK_Z) -> None:
     if _version() < (2, 0, 3):
         raise legacy.PlotterError("this needs firmware 2.0.3: flash firmware/")
     if LEFT_LOW.exists():
-        raise ValueError("the power or the cable went while the pen was writing, so its height is not known: "
-                         "take the pen out and find home, then put it back")
+        return _height_by_photo()
     if z < 20:
         raise ValueError("the pen would be dragged over the page: only a head that was left high up can go on")
     send(f"G92 Z{z:.2f} S1", "G28 X", "G28 Y")
     if not homed():
         raise legacy.PlotterError("homing failed: see the messages on the plotter")
     send(f"M203 Z{Pen.load().lift_speed:g}", "M400")
+
+
+def _height_by_photo() -> None:
+    """MOVES. After a power cut: up from wherever the pen stood, X and Y to their switches, and Z until the head stands in
+    the photo as it did when its height was known. The pen may have stood on the paper, or anywhere up to PARK_Z."""
+    unknown = ("the power or the cable went while the pen was writing, so its height is not known: "
+               "take the pen out and find home, then put it back")
+    known = cv2.imread(str(PARKED)) if PARKED.exists() else None
+    if known is None:
+        raise ValueError(unknown)
+    if LEFT_LOW.read_text() != "up":                      # not up again with every new try
+        send("G92 Z0 S1", f"G1 Z{CLEAR:.2f} F300", "M400")
+        LEFT_LOW.write_text("up")
+    send(f"G92 Z{CLEAR:.2f} S1", "G28 X", "G28 Y")
+    if not _board_homed():
+        raise legacy.PlotterError("homing failed: see the messages on the plotter")
+
+    def down(mm: float) -> None:
+        nonlocal at
+        at -= mm
+        send(f"G1 Z{at:.3f} F600", "M400")
+
+    at = CLEAR
+    try:
+        lower_to_known(known, lambda: glance(OUT / "height.jpg"), down)
+    except (ValueError, EyeError) as error:
+        down(at - CLEAR)                                 # back up to where the next try begins
+        raise ValueError(f"{unknown} ({error})") from error
+    send(f"G92 Z{PARK_Z:.2f} S1", f"M203 Z{Pen.load().lift_speed:g}", "M400")
+    LEFT_LOW.unlink(missing_ok=True)
 
 
 def test_lifts(speed: float, times: int = 60) -> dict:
@@ -308,6 +345,9 @@ def photograph(path: str | Path) -> np.ndarray:
     path = Path(path)
     photo = _snap(path)
     cv2.imwrite(str(path), photo, [cv2.IMWRITE_JPEG_QUALITY, 95])
+    if not LEFT_LOW.exists():                             # what the head looks like at PARK_Z, should its height be lost
+        OUT.mkdir(exist_ok=True)
+        shutil.copy(path, PARKED)
     return photo
 
 
@@ -677,7 +717,7 @@ def _run(lines: list[str], pen_up: str, progress=None, camera: PixelEye | None =
 
 def _answers_homed() -> bool:
     try:
-        return homed()
+        return _board_homed()
     except (legacy.PlotterError, OSError):
         return False
 

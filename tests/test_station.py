@@ -55,6 +55,7 @@ def board(monkeypatch, tmp_path):
         monkeypatch.setattr(station, "UNREADABLE", tmp_path / "unreadable")
         monkeypatch.setattr(station, "eye", lambda: Eye())
         monkeypatch.setattr(station, "LEFT_LOW", tmp_path / "height-unknown")
+        monkeypatch.setattr(station, "PARKED", tmp_path / "parked.jpg")
         yield port
         server.shutdown()
         server.server_close()
@@ -173,10 +174,39 @@ def test_after_a_power_cut_the_height_is_not_taken_on_trust(board, monkeypatch):
                         {} if what["do"] == "run" else (_ for _ in ()).throw(legacy.PlotterError("Device not configured")))
     assert station._run(["G1 X1"], "G1 Z25 F600")["state"] == "failed"
     monkeypatch.setattr(daemon, "ask", asked)
+    assert station.LEFT_LOW.exists() and not station.homed()
     with pytest.raises(ValueError, match="height is not known"):
         station.resume(25)
     station.home(pen_out=True)
+    assert station.homed()
     station.resume(25)
+
+
+@pytest.mark.parametrize("higher", [None, 0.0, 6.4])
+def test_after_a_power_cut_the_height_is_read_from_a_photo(board, monkeypatch, higher):
+    station.Pen(z_offset=6.2, touched_mm=1.0, lift_speed=10).save()
+    board.version = "2.1.0"
+    cv2.imwrite(str(station.PARKED), np.zeros((40, 30, 3), np.uint8))
+    station.LEFT_LOW.touch()
+
+    def lower(known, look, down):
+        if higher is None:
+            down(3.0)
+            raise ValueError("no head to be seen")
+        down(higher)
+
+    monkeypatch.setattr(station, "lower_to_known", lower)
+    if higher is None:
+        for _ in range(2):
+            with pytest.raises(ValueError, match="height is not known.*no head"):
+                station.resume()
+        assert not station.homed() and board.sent.count("G92 Z0.00 S1") + board.sent.count("G92 Z0 S1") == 1
+        assert [l for l in moves(board) if l.startswith("G1")][-1] == "G1 Z15.000 F600"
+        return
+    station.resume()
+    assert station.homed() and "G28 Z" not in board.sent
+    assert board.sent.index("G1 Z15.00 F300") < board.sent.index("G28 X")
+    assert board.sent.index(f"G1 Z{15 - higher:.3f} F600") < len(board.sent) - 1 - board.sent[::-1].index("G92 Z25.00 S1")
 
 
 def test_a_faster_lift_is_kept_only_if_no_step_was_lost(board):
