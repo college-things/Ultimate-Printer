@@ -111,3 +111,19 @@ def test_ink_is_told_from_paper(board):  # noqa: F811
     cv2.polylines(drawn, [np.round(there * 16).astype(np.int32)[:, None]], False, (120, 70, 60), 4, cv2.LINE_AA, 4)
     assert feel.ink(paper, drawn, spot, 3.0, CAMERA)[0] > feel.INK * 2
     assert feel.ink(paper, paper, spot, 3.0, CAMERA)[0] < feel.INK / 2
+
+
+def test_the_written_page_tells_how_far_the_pen_slipped(page):
+    """The whole text stands 1.05 mm to the right and 0.75 lower than it should: the next page is put right by that."""
+    from writemachine.registration import apply_homography
+    paper = np.full((4000, 3000, 3), 205, np.uint8)
+    drawn = paper.copy()
+    for spot in feel.pieces(feel._strokes(page), CAMERA):
+        there = feel.sight(spot.at(3.0, CAMERA) + [1.05, 0.75], 3.0, CAMERA)
+        line = apply_homography(np.linalg.inv(CAMERA.to_bed), there)
+        cv2.polylines(drawn, [np.round(line * 16).astype(np.int32)[:, None]], False, (120, 70, 60), 4, cv2.LINE_AA, 4)
+    cv2.imwrite(str(page / "feel-0.jpg"), paper)
+    (page / "touches.json").write_text(json.dumps([[100, 100, 3.0]]))
+    assert feel.settle(page, paper) is None and station.Pen.load().dx == -11
+    assert feel.settle(page, drawn) == pytest.approx((1.05, 0.75), abs=0.16)
+    assert (station.Pen.load().dx, station.Pen.load().dy) == pytest.approx((-9.95, 19.75), abs=0.16)

@@ -32,6 +32,7 @@ HIGHEST = 11.0                  # mm; a higher notebook does not go under the he
 BELOW = 4.0                     # how much lower than the photo says the last round may be: as far as the pen's springs give way
                                 # (a thick notebook lay 2.5 mm lower than its photo said)
 INK = 8.0                       # grey levels a mark must be darker than the paper around it; where nothing was written it stays under 4
+SLIP = 2.4                      # mm the pen may have slipped in its holder since it was calibrated
 REACH = 80.0                    # mm over which the surface may bend
 
 
@@ -127,20 +128,47 @@ def choose(all_: list[Spot], count: int = SPOTS) -> list[Spot]:
     return [all_[i] for i in taken]
 
 
-def ink(before: np.ndarray, after: np.ndarray, spot: Spot, height: float, camera: Camera) -> tuple[float, float]:
-    """How much darker than the paper around it the piece became, and how uneven that paper is."""
-    path, scale, room = spot.at(height, camera), 12.0, 4.0
+STEPS = np.arange(-SLIP, SLIP + 0.01, 0.15)
+
+
+def _darker(before: np.ndarray, after: np.ndarray, path: np.ndarray, height: float, camera: Camera) -> np.ndarray:
+    """How much darker the paper became along `path` (on the bed, mm), were it drawn STEPS away from its place: [y, x]."""
+    scale, room = 12.0, SLIP + 2.0
     low, size = path.min(axis=0) - room, np.ptp(path, axis=0) + 2 * room
     marks = station._new_marks(before, after, camera, height, *low, *size, scale)
-    points = (path - low) * scale
 
     def dark(dx: float, dy: float) -> float:
-        x, y = (points + np.array([dx, dy]) * scale).astype(np.float32).T
+        x, y = ((path - low + np.array([dx, dy])) * scale).astype(np.float32).T
         return float(cv2.remap(marks, x[None], y[None], cv2.INTER_LINEAR).mean())
 
-    near = np.arange(-0.6, 0.61, 0.15)
-    ring = [dark(r * np.cos(a), r * np.sin(a)) for r in (1.6, 2.2, 2.8) for a in np.linspace(0, 2 * np.pi, 16, endpoint=False)]
-    return max(dark(x, y) for x in near for y in near) - float(np.median(ring)), float(np.std(ring))
+    return np.array([[dark(x, y) for x in STEPS] for y in STEPS])
+
+
+def ink(before: np.ndarray, after: np.ndarray, spot: Spot, height: float, camera: Camera) -> tuple[float, float]:
+    """How much darker than the paper around it the piece became, and how uneven that paper is. A pen that was taken in
+    the hand sits a little differently in its holder afterwards, so the mark may lie up to SLIP from its place."""
+    seen = _darker(before, after, spot.at(height, camera), height, camera)
+    middle = float(np.median(seen))
+    return float(seen.max()) - middle, 1.48 * float(np.median(np.abs(seen - middle)))
+
+
+def settle(folder: Path, after: np.ndarray) -> tuple[float, float] | None:
+    """Once a page that was felt is written: how far from its place all of it stands, in mm. The pen's place is put right
+    by that for the next pages. This page kept the old one, so that its letters went over the marks."""
+    pen, camera, strokes = station.Pen.load(), Camera.load(station.CAMERA), _strokes(folder)
+    before, touches = cv2.imread(str(folder / "feel-0.jpg")), json.loads((folder / "touches.json").read_text())
+    height, places = float(np.median([t[2] for t in touches])), pieces(strokes, camera)
+    places = places[::max(1, len(places) // 60)]
+    if before is None or len(places) < 8:
+        return None
+    all_ = np.mean([_darker(before, after, spot.at(height, camera), height, camera) for spot in places], axis=0)
+    row, column = np.unravel_index(all_.argmax(), all_.shape)
+    slip = float(STEPS[column]), float(STEPS[row])
+    if all_.max() - np.median(all_) < INK / 2 or 0 in (row, column) or len(STEPS) - 1 in (row, column):
+        return None
+    if np.hypot(*slip) > 0.3:
+        station.Pen(**{**vars(pen), "dx": round(pen.dx + slip[0], 2), "dy": round(pen.dy + slip[1], 2)}).save()
+    return slip
 
 
 def _round(spots: list[tuple[Spot, float]], wet: Spot | None, pen: station.Pen, camera: Camera) -> list[str]:
@@ -173,12 +201,14 @@ def feel(folder: Path, told=None) -> list[tuple[float, float, float]]:
         raise ValueError("the notebook has moved since the text was laid out: lay it out again")
     rounds = int(np.ceil(max(s.top - s.guess + BELOW for s in spots) / STEP)) + 1
     wet: Spot | None = None
-    for number in range(rounds):
-        now = [(s, s.top - number * STEP) for s in spots if s.found is None and s.top - number * STEP > max(-1.0, s.guess - BELOW)]
+    for number in range(rounds + 4):
+        # Where the paper was met it lay lower than the photo said: elsewhere it is looked for as low and a little lower.
+        below = max([BELOW, *(s.guess - s.found + 2 * STEP for s in spots if s.found is not None)])
+        now = [(s, s.top - number * STEP) for s in spots if s.found is None and s.top - number * STEP > max(-1.0, s.guess - below)]
         if not now:
             break
         if told:
-            told(number, rounds, sum(s.found is not None for s in spots), len(spots))
+            told(number, max(rounds, number + 1), sum(s.found is not None for s in spots), len(spots))
         state = station._run(_round(now, wet, pen, camera), f"G1 Z{station.PARK_Z:.2f} F600", None, station.eye())
         if state["state"] == "stopped":
             raise legacy.Stopped("stopped while feeling the paper")

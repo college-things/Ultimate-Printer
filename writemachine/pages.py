@@ -135,6 +135,8 @@ class Pages:
         if self.job["state"] == "done":
             self.written = self.number
             shutil.copy(self.folder / "written.jpg", self.folder / f"written-{self.number}.jpg")
+            if self.plan.get("felt") and (self.folder / "touches.json").exists():
+                feel.settle(self.folder, photo)
 
     def _told(self, job: dict) -> None:
         self.job = dict(job)

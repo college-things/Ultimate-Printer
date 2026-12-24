@@ -21,7 +21,7 @@ It joins three projects: the plotter and its firmware from [Pen-Plotter](https:/
 | Head with a floating pen (`cad/float_holder.py`) | Rebuilt on the old head's own base and switch arm, printed and fitted. A gel pen writes a full page, dark and in its place; a hard pencil comes out faint. |
 | Notebook straps (`cad/parts.py`) | The first pair was too short. Four lengths now, for notebooks of 22, 40, 60 and 90 sheets, told apart by 1 to 4 notches on the tab; `cad/strap_plates.py` lays them out for the printer. To be printed. |
 | Writing | Two pages of a squared notebook written with a gel pen: text, formulas, drawings, a graph. The second took 11 minutes, no line of G-code had to be repeated and no stroke was dragged between the letters. |
-| Calibration without a trace (`writemachine/feel.py`) | Checked in tests and on photos of real pages. On the machine the search runs to its end, but **no mark has been made on paper yet**: the pen left no ink in the first tries. |
+| Calibration without a trace (`writemachine/feel.py`) | Works on paper: two lines were written over their own touches. Letters that were touched in that run came out no darker than the others. Five that had been gone over again and again in a run that broke off can still be told. The two lines came out fainter than the page before them; why is not known yet. The app's own button for it has not written a page yet. |
 | One app for all of it (Zoshyt, in Inkwell) | Edits pages, writes notes, turns pictures into pen lines and drives this machine through the engine. Connecting, homing, laying out and parking were tried on the real machine; writing from its window only against the stand-in. |
 
 The plan for joining all of it into one app is in [SYSTEM.md](SYSTEM.md) (in Russian).
@@ -32,7 +32,7 @@ Zoshyt, the page editor of Inkwell, does everything in one window. Connect the p
 
 ### Calibration without a trace
 
-Paper bulges by millimetres, and the camera alone knows its height to about one. So the pen has to feel for it, and every touch leaves ink. With `"felt": true` in the plan the touches are made on pieces of the very lines that are about to be written. The pen draws up to 7 of them, each a little lower than the time before, until the camera sees ink. As the pen goes down it moves along the camera's line of sight, so wherever it meets the paper, the mark is where the line belongs. Then the whole page is bent to the heights that were found, and the writing covers the marks. It takes 2 to 4 minutes. Stopping works as during writing.
+Paper bulges by millimetres, and the camera alone knows its height to about one. So the pen has to feel for it, and every touch leaves ink. With `"felt": true` in the plan the touches are made on pieces of the very lines that are about to be written. The pen draws up to 7 of them, each a little lower than the time before, until the camera sees ink. As the pen goes down it moves along the camera's line of sight, so wherever it meets the paper, the mark is where the line belongs. Then the whole page is bent to the heights that were found, and the writing covers the marks. Once it is written, the photo tells how far from its place the whole page stands, and the next page is put right by that: a pen that was taken in the hand never sits quite as before. It takes 2 to 4 minutes. Stopping works as during writing.
 
 ## Write a page from the terminal
 
