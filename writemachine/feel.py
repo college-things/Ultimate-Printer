@@ -38,6 +38,7 @@ FLAT = 3.0                      # mm: a notebook this high lies flat enough to w
 WHOLE = 110.0                   # mm of text down the page, from which its place is believed in full
 SOFT = 0.5                      # mm deeper for every mm above that: what three pages' darkness asked for
 DEEPEST = 3.6                   # mm: the holder's springs give 4
+LETTER = 25.0                   # mm: a longer line is part of a drawing
 SLIP = 2.4                      # mm the pen may have slipped in its holder since it was calibrated
 REACH = 80.0                    # mm over which the surface may bend
 
@@ -116,6 +117,18 @@ def pieces(strokes: list[np.ndarray], camera: Camera) -> list[Spot]:
             if np.hypot(*(piece[-1, :2] - piece[0, :2])) > 0.75 * LONG:
                 out.append(Spot(sight(piece[:, :2], piece[:, 2], camera), float(piece[:, 2].mean())))
     return out
+
+
+def hiding(strokes: list[np.ndarray], camera: Camera) -> list[Spot]:
+    """The pieces in which a mark does not show. Among letters a line that is double for 3 mm is lost; on a graph or an axis
+    it stands out, so those are touched only where no letter is near."""
+    lengths = [np.hypot(*np.diff(stroke[:, :2], axis=0).T).sum() for stroke in strokes]
+    letters = pieces([s for s, long in zip(strokes, lengths) if long <= LETTER], camera)
+    lines = pieces([s for s, long in zip(strokes, lengths) if long > LETTER], camera)
+    if not letters:
+        return lines
+    places = np.array([s.seen.mean(axis=0) for s in letters])
+    return letters + [s for s in lines if np.hypot(*(places - s.seen.mean(axis=0)).T).min() > 2 * APART]
 
 
 def choose(all_: list[Spot], count: int = SPOTS) -> list[Spot]:
@@ -207,7 +220,7 @@ def feel(folder: Path, told=None) -> list[tuple[float, float, float]]:
     Returns the places that were touched: x, y and the paper's height, in millimetres."""
     station._need_home()
     pen, camera, strokes = station.Pen.load(), Camera.load(station.CAMERA), _strokes(folder)
-    spare = pieces(strokes, camera)
+    spare = hiding(strokes, camera)
     spots = choose(spare)
     spare = [s for s in spare if not any(s is t for t in spots)]
     if not spots:

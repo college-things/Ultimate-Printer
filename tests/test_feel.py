@@ -144,3 +144,13 @@ def test_the_next_page_is_felt_for_from_nearer(page, monkeypatch):
     for x, y, height in again:
         near = min(first, key=lambda t: np.hypot(t[0] - x, t[1] - y))
         assert height == pytest.approx(near[2], abs=feel.STEP + 0.6)
+
+
+def test_a_graph_is_not_touched_where_letters_are_near(page):
+    letters = feel._strokes(page)
+    near = np.c_[np.linspace(65, 175, 60), np.full(60, 110.0), np.full(60, 2.0)]
+    apart = near + [0, 90, 0]
+    spots = feel.hiding([*letters, near, apart], CAMERA)
+    rows = np.array([s.at(2.0, CAMERA).mean(axis=0)[1] for s in spots])
+    assert not (np.abs(rows - 110) < 0.5).any() and (np.abs(rows - 200) < 0.5).any()
+    assert feel.hiding([near], CAMERA)                    # a page with nothing but a drawing is felt all the same
