@@ -8,7 +8,7 @@ text ─ Inkwell writes it on the page the phone sees ─ G-code ─ plotter ─
 
 It joins three projects: the plotter and its firmware from [Pen-Plotter](https://github.com/deviverr/Pen-Plotter), the stroke pipeline from the Write Machine project, and Inkwell.
 
-## State, 23 December 2026
+## State, 24 December 2026
 
 | Part | State |
 |---|---|
@@ -20,11 +20,21 @@ It joins three projects: the plotter and its firmware from [Pen-Plotter](https:/
 | Inkwell's G-code for the page on the bed | Works on photos from the phone: finds the page, its height (to about 1 mm) and its free rows, and writes a checked program in about 3 s. Squared paper only. |
 | Head with a floating pen (`cad/float_holder.py`) | Rebuilt on the old head's own base and switch arm, printed and fitted. A gel pen writes a full page, dark and in its place; a hard pencil comes out faint. |
 | Notebook straps (`cad/parts.py`) | The first pair was too short. Four lengths now, for notebooks of 22, 40, 60 and 90 sheets, told apart by 1 to 4 notches on the tab; `cad/strap_plates.py` lays them out for the printer. To be printed. |
-| Writing | **Nothing has been written on paper yet.** |
+| Writing | Two pages of a squared notebook written with a gel pen: text, formulas, drawings, a graph. The second took 11 minutes, no line of G-code had to be repeated and no stroke was dragged between the letters. |
+| Calibration without a trace (`writemachine/feel.py`) | Checked in tests and on photos of real pages. **Not tried on paper yet.** |
+| One app for all of it (Zoshyt, in Inkwell) | Edits pages, writes notes, turns pictures into pen lines and drives this machine through the engine. Connecting, homing, laying out and parking were tried on the real machine; writing from its window only against the stand-in. |
 
 The plan for joining all of it into one app is in [SYSTEM.md](SYSTEM.md) (in Russian).
 
-## Write a page
+## One app
+
+Zoshyt, the page editor of Inkwell, does everything in one window. Connect the plotter by USB and press "Плотер": the app starts the engine (`python -m writemachine.engine`) if it is not running, the engine opens the port as soon as it appears, and the panel shows one button for the next step: find home, prepare the page, write. Below it are the camera, the plan on a photo of the real page, and the page once it is written. Any picture can be dropped on a page and becomes outlines, hatching or both.
+
+### Calibration without a trace
+
+Paper bulges by millimetres, and the camera alone knows its height to about one. So the pen has to feel for it, and every touch leaves ink. With `"felt": true` in the plan the touches are made on pieces of the very lines that are about to be written. The pen draws up to 7 of them, each a little lower than the time before, until the camera sees ink. As the pen goes down it moves along the camera's line of sight, so wherever it meets the paper, the mark is where the line belongs. Then the whole page is bent to the heights that were found, and the writing covers the marks. It takes about 2 minutes. Stopping works as during writing.
+
+## Write a page from the terminal
 
 Once, and again whenever the phone or the pencil has moved:
 

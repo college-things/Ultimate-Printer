@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from test_station import CAMERA, PAGE, board, moves, plate_photo  # noqa: F401
-from writemachine import engine, station
+from writemachine import engine, feel, station
 
 
 @pytest.fixture
@@ -178,3 +178,35 @@ def test_web_pages_are_turned_away(desk):
     with pytest.raises(urllib.error.HTTPError) as refused:
         urllib.request.urlopen(request, timeout=5)
     assert refused.value.code == 403
+
+
+def test_a_plotter_that_is_plugged_in_is_connected_by_itself(desk, board, monkeypatch):  # noqa: F811
+    asked = []
+    monkeypatch.setattr(engine.legacy, "find_ports", lambda: ports)
+    monkeypatch.setattr(desk, "do", lambda ask: asked.append(ask))
+    desk.seen_plotter = {"connected": False, "homed": False}
+    for ports, times in (([], 0), (["/dev/cu.usbserial-1"], 1), (["/dev/cu.usbserial-1"], 1), ([], 1), (["/dev/cu.usbserial-1"], 2)):
+        desk.plugged_in()
+        assert len(asked) == times and desk.state()["port"] == (ports or [""])[0]
+    assert asked[0] == {"action": "connect", "port": "/dev/cu.usbserial-1"}
+
+
+def test_the_paper_is_felt_before_a_page_only_when_asked(desk, board, monkeypatch):  # noqa: F811
+    felt = []
+    monkeypatch.setattr(feel, "feel", lambda folder, told: felt.append(folder))
+    do(desk, action="home", clear=True)
+    do(desk, action="plan", text="hello")
+    do(desk, action="write")
+    assert felt == []
+    do(desk, action="plan", text="hello", felt=True)
+    assert json.loads((desk.folder / "settings.json").read_text())["pen_up_mm"] >= station.Pen().lift_mm + station.ARCH
+    assert do(desk, action="write")["job"]["state"] == "done" and felt == [desk.folder]
+
+
+def test_a_photo_of_a_page_is_copied(desk, board, monkeypatch):  # noqa: F811
+    asked = []
+    monkeypatch.setattr(station, "copy", lambda path, folder, **more: asked.append((path.read_bytes(), more)) or {"strokes": 1})
+    do(desk, action="home", clear=True)
+    assert do(desk, action="copy", picture="data:image/jpeg;base64,AAEC", felt=True)["stage"] == "planned"
+    assert asked == [(b"\0\1\2", {"felt": True})]
+    assert "no picture" in do(desk, action="copy", picture="?!")["error"]

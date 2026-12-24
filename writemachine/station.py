@@ -45,6 +45,8 @@ PARK_X = 234.0
 PARK_Z = 25.0
 WRITE_X_MIN = 50.0              # the head's coin pocket reaches to X - 42.4; the left Z motor stands at about -4.5, 18 to 19 mm from the plate
 WARMING = 900.0                 # s the Mac may take to get its text recognition ready
+UNREADABLE = OUT / "unreadable" # touched when the Mac's text recognition did not get ready at all
+GIVEN_UP = 6 * 3600.0           # s for which it is not waited for again then
 DIM = 100                       # a photo darker than this, in the middle of its greys, is taken several times
 POOR = 60_000                   # ms x ISO of a photo from which the phone's lamp helps; a lit room takes 2000, a dark one 300000
 MIDDLE = np.array([130.0, 110.0])       # where on the bed the skew does nothing; Inkwell counts from the same place
@@ -542,8 +544,9 @@ def level(corners: np.ndarray, touches: list) -> np.ndarray:
     return np.c_[at, heights]
 
 
-def _plan(command: str, folder: Path, photo_path: Path | None, height: float | None, touches: list | None, *ask: str) -> dict:
-    """Has Inkwell plan writing for the page on the bed, over the paper's height as it is known best."""
+def _plan(command: str, folder: Path, photo_path: Path | None, height: float | None, touches: list | None, *ask: str, felt: bool = False) -> dict:
+    """Has Inkwell plan writing for the page on the bed, over the paper's height as it is known best. `felt`: the paper will be
+    felt before the writing (feel.py), so it is planned as on touched paper, with the high lifts of a thick notebook."""
     folder.mkdir(parents=True, exist_ok=True)
     if photo_path is None:
         photo_path = folder / "bed.jpg"
@@ -552,7 +555,7 @@ def _plan(command: str, folder: Path, photo_path: Path | None, height: float | N
     known = Pen.load().touched_mm
     if touches:
         height = float(np.mean([t[2] for t in touches]))
-    elif height is None and known is not None and abs(page["height_mm"] - known) < SAME_PAPER:
+    elif not felt and height is None and known is not None and abs(page["height_mm"] - known) < SAME_PAPER:
         height = known                                    # the same notebook: touch is ten times surer than the photo
     heights = []
     if height is not None:
@@ -564,11 +567,13 @@ def _plan(command: str, folder: Path, photo_path: Path | None, height: float | N
         heights = [] if arched else ["--height", str(height)]
         for x, y, mm in touches if arched else level(page["corners_mm"], touches or [(0, 0, height)]):
             heights += ["--touch", f"{x:.2f},{y:.2f},{mm:.2f}"]
-    whole = [command, "--photo", str(photo_path), "--upright", "--camera", str(CAMERA), "--settings", str(_settings(folder, height is not None, page["height_mm"] if height is None else height)),
+    level_mm = page["height_mm"] if height is None else height
+    settings = _settings(folder, felt or height is not None, max(level_mm, THICK + 0.1) if felt else level_mm)
+    whole = [command, "--photo", str(photo_path), "--upright", "--camera", str(CAMERA), "--settings", str(settings),
              "--out", str(folder), *ask, *heights]
     _inkplot(*whole)
     report = json.loads((folder / "report.json").read_text())
-    if _unread(report):
+    if _unread(report) and not (UNREADABLE.exists() and time.time() - UNREADABLE.stat().st_mtime < GIVEN_UP):
         # The Mac prepares its text recognition anew for a new build or after an update, for minutes. Until then Inkwell
         # plans without reading its words back, and more of them come out hard to read: paper is worth the wait.
         try:
@@ -577,6 +582,9 @@ def _plan(command: str, folder: Path, photo_path: Path | None, height: float | N
             report = json.loads((folder / "report.json").read_text())
         except (ValueError, subprocess.TimeoutExpired):
             pass
+        if _unread(report):                               # it does not work today: the next page need not wait as long again
+            UNREADABLE.parent.mkdir(exist_ok=True)
+            UNREADABLE.touch()
     if _unread(report):
         report["unchecked"] = True
     check(folder / "job.gcode")
@@ -590,29 +598,29 @@ def _unread(report: dict) -> bool:
 
 def prepare(text_path: Path, folder: Path, hand: str = "", size: float = 1.0, rows: str = "", seed: int = 1,
             height: float | None = None, photo_path: Path | None = None, width: float = 1.0, lines: float = 1.0,
-            touches: list | None = None) -> dict:
+            touches: list | None = None, felt: bool = False) -> dict:
     """MOVES unless a photo is given. Text to checked G-code for the page that is on the bed now, with a preview.
     `touches` are places where the paper's height was found by touch, each x, y, mm."""
     ask = ["--text", str(text_path), "--size", str(size), "--seed", str(seed)]
     for name, value in (("--hand", hand), ("--rows", rows), ("--width", width if width != 1 else ""), ("--lines", lines if lines != 1 else "")):
         if value != "":
             ask += [name, str(value)]
-    return _plan("plan", folder, photo_path, height, touches, *ask)
+    return _plan("plan", folder, photo_path, height, touches, *ask, felt=felt)
 
 
 def prepare_document(path: Path, folder: Path, sheet: int = 1, height: float | None = None, photo_path: Path | None = None,
-                     touches: list | None = None) -> dict:
+                     touches: list | None = None, felt: bool = False) -> dict:
     """MOVES unless a photo is given. One sheet of a paper made in Zoshyt, Inkwell's page editor, to checked G-code: every
     text, formula and drawing at the squares where it stands there."""
-    return _plan("plan", folder, photo_path, height, touches, "--document", str(path), "--sheet", str(sheet))
+    return _plan("plan", folder, photo_path, height, touches, "--document", str(path), "--sheet", str(sheet), felt=felt)
 
 
 def copy(original: Path, folder: Path, part: str = "", at: str = "", seed: int = 1, height: float | None = None,
-         photo_path: Path | None = None, touches: list | None = None) -> dict:
+         photo_path: Path | None = None, touches: list | None = None, felt: bool = False) -> dict:
     """MOVES unless a photo is given. The writing on a photo of a squared page to G-code for the page on the bed, square for
     square. `part` is left,top,right,bottom in squares of the original, `at` the column,row its corner comes to."""
     ask = ["--original", str(original), "--seed", str(seed)] + (["--part", part] if part else []) + (["--at", at] if at else [])
-    return _plan("copy", folder, photo_path, height, touches, *ask)
+    return _plan("copy", folder, photo_path, height, touches, *ask, felt=felt)
 
 
 def check(gcode_path: Path) -> list[str]:

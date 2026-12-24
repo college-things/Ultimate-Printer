@@ -222,3 +222,25 @@ def test_the_board_with_a_display_is_told_and_heard(table, board):  # noqa: F811
     assert "M70 S2" in board.sent
     table.do({"action": "stop"})
     until(table, "homed", "page")
+
+
+def test_the_sheets_of_a_paper_follow_one_another(table, board, monkeypatch):
+    """A paper from the page editor has no text that goes on: its next sheet is planned, and nothing after the last."""
+    sheets = []
+
+    def document(path, folder, sheet, **more):
+        sheets.append((sheet, more.get("felt")))
+        return {"minutes": 1}
+
+    monkeypatch.setattr(station, "prepare_document", document)
+    monkeypatch.setattr(pages.feel, "feel", lambda folder, told: told(0, 9, 0, 7))
+    do(table, action="plan", document={"items": [1]}, sheet=2, sheets=3, felt=True)
+    assert table.state()["report"] and sheets == [(2, True)]
+    table.lies = NEW
+    start(table, all=True)
+    for _ in range(300):
+        time.sleep(0.05)
+        if not table.doing:
+            break
+    assert table.stage() == "finished" and table.error == ""
+    assert sheets == [(2, True), (3, True)] and table.pages.written == 2 and table.pages.state()["feeling"] is None

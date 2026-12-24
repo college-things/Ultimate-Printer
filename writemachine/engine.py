@@ -10,6 +10,8 @@ One action runs at a time; `stop` always gets through, and `continue` and `finis
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import subprocess
 import threading
@@ -24,6 +26,7 @@ from .pages import Pages
 from .phone import PhoneError
 
 PORT = 8770
+LARGEST = 24 << 20               # bytes asked for at once: a paper with drawings, or a photo
 PICTURES = ("bed", "preview", "written", "swap")
 
 
@@ -46,6 +49,8 @@ class Engine:
         self.pencil_in = False
         self.pages: Pages | None = None # the pages being written, or those written last
         self.laid_out: dict = {}        # how the text was asked to be laid out, for the pages after the first
+        self.sheets: dict = {}          # for a paper from the page editor: the document, which sheet, how many there are
+        self.port = ""                  # where a plotter is plugged in
 
     # --- what the window shows
 
@@ -53,7 +58,23 @@ class Engine:
         """Asks the devices how they are, a few seconds apart, so /state never waits for a cable."""
         while True:
             self.look()
+            self.plugged_in()
             time.sleep(3)
+
+    def plugged_in(self) -> None:
+        """A plotter whose cable has just been plugged in is connected by itself; nothing moves by that. Once for every time
+        it is plugged in: if that fails the window has a button."""
+        try:
+            ports = legacy.find_ports()
+        except (ImportError, OSError):
+            return
+        port, before = ports[0] if len(ports) == 1 else "", self.port
+        self.port = port
+        if port and port != before and not self.seen_plotter["connected"] and not self.doing:
+            try:
+                self.do({"action": "connect", "port": port})
+            except Refused:
+                pass
 
     def look(self, finished: bool = False) -> None:
         try:
@@ -93,7 +114,7 @@ class Engine:
                 pass
         return {"stage": self.stage(), "error": self.error, "said": self.said, "plotter": self.seen_plotter, "phone": self.seen_phone,
                 "calibrated": station.CAMERA.exists(), "pencil": self.pencil(), "lift_speed": station.Pen.load().lift_speed,
-                "long_pen": station.too_long(),
+                "long_pen": station.too_long(), "port": self.port,
                 "page": self.page, "report": self.report, "job": self.job, "pictures": pictures,
                 "pages": self.pages.state() if self.pages else None, "swap": self.pages.swap if self.pages and self.doing else None}
 
@@ -199,23 +220,42 @@ class Engine:
         text.write_text(ask["text"])
         self.laid_out = {"hand": ask.get("hand", ""), "size": float(ask.get("size", 1)), "width": float(ask.get("width", 1)),
                          "lines": float(ask.get("lines", 1)), "seed": int(ask.get("seed", 1))}
+        self.sheets = {}
+        if ask.get("felt") is True:
+            self.laid_out["felt"] = True
         if ask.get("touches"):                            # the plate and the straps tilt the next page like this one
             self.laid_out["touches"] = [tuple(float(v) for v in touch) for touch in ask["touches"]]
         self._planned(station.prepare(text, self.folder, rows=ask.get("rows", ""), height=ask.get("height"), **self.laid_out))
 
     def _plan_document(self, ask) -> None:
-        document, sheet = ask["document"], int(ask.get("sheet", 1))
+        document, sheet, felt = ask["document"], int(ask.get("sheet", 1)), ask.get("felt") is True
         if not isinstance(document, dict) or not document.get("items"):
             raise Refused("the paper is empty")
         self.report = None
         self.folder.mkdir(parents=True, exist_ok=True)
         path = self.folder / "document.json"
         path.write_text(json.dumps(document, ensure_ascii=False))
-        # Its next sheet is planned on its own, so there is no text that goes on by itself.
         (self.folder / "text.txt").write_text("")
-        self.laid_out = {}
+        self.laid_out = {"felt": True} if felt else {}
+        self.sheets = {"document": path, "sheet": sheet, "sheets": max(sheet, int(ask.get("sheets", sheet)))}
         touches = [tuple(float(v) for v in touch) for touch in ask.get("touches") or []]
-        self._planned(station.prepare_document(path, self.folder, sheet, height=ask.get("height"), touches=touches or None))
+        self._planned(station.prepare_document(path, self.folder, sheet, height=ask.get("height"), touches=touches or None, felt=felt))
+
+    def _copy(self, ask) -> None:
+        """A photo of a written squared page, to be written again square for square."""
+        try:
+            picture = base64.b64decode(str(ask.get("picture", "")).split(",")[-1], validate=True)
+        except binascii.Error:
+            picture = b""
+        if not picture:
+            raise Refused("there is no picture")
+        self.report = None
+        self.folder.mkdir(parents=True, exist_ok=True)
+        path, felt = self.folder / "original", ask.get("felt") is True
+        path.write_bytes(picture)
+        (self.folder / "text.txt").write_text("")
+        self.laid_out, self.sheets = {"felt": True} if felt else {}, {}
+        self._planned(station.copy(path, self.folder, felt=felt))
 
     def _planned(self, report: dict) -> None:
         self.report = report
@@ -226,7 +266,7 @@ class Engine:
         # A page takes many minutes; a Mac that falls asleep would leave the pen on the paper until the board lifts it.
         awake = subprocess.Popen(["/usr/bin/caffeinate", "-i"])
         self.pages = Pages(self.folder, (self.folder / "text.txt").read_text().strip(), self.laid_out, self.report,
-                           ask.get("all") is True, progress=lambda job: setattr(self, "job", job))
+                           ask.get("all") is True, progress=lambda job: setattr(self, "job", job), **self.sheets)
         self.report = None                                # the same page must not be written over
         try:
             self.pages.run()
@@ -234,7 +274,7 @@ class Engine:
             awake.terminate()
 
 
-ACTIONS = {"connect", "home", "resume", "calibrate", "find", "set_pen", "park", "test_pen", "test_lifts", "plan", "write"}
+ACTIONS = {"connect", "home", "resume", "calibrate", "find", "set_pen", "park", "test_pen", "test_lifts", "plan", "copy", "write"}
 
 
 def serve(engine: Engine, port: int = PORT) -> ThreadingHTTPServer:
@@ -274,7 +314,7 @@ def serve(engine: Engine, port: int = PORT) -> ThreadingHTTPServer:
             if not self._ours():
                 return
             try:
-                ask = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 1 << 20)) or b"{}")
+                ask = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), LARGEST)) or b"{}")
                 if self.path != "/do" or not isinstance(ask, dict):
                     return self._answer(404, b"{}")
                 engine.do(ask)

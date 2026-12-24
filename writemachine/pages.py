@@ -14,7 +14,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import legacy, station
+from . import feel, legacy, station
 from .phone import PhoneError
 from .registration import Camera
 
@@ -53,8 +53,13 @@ def _shift(a: dict | None, b: dict) -> float:
 class Pages:
     """One run over one or many pages. `phase` is what the window shows; the engine owns the thread it runs in."""
 
-    def __init__(self, folder: Path, text: str, plan: dict, report: dict, everything: bool, progress, wait=time.sleep):
+    def __init__(self, folder: Path, text: str, plan: dict, report: dict, everything: bool, progress, wait=time.sleep,
+                 document: Path | None = None, sheet: int = 1, sheets: int = 1):
+        """`plan` is how the pages after the first are laid out. A `document` from the page editor has its sheets instead of a
+        text that goes on. With `felt` in the plan every page is felt with the pen before it is written (feel.py)."""
         self.folder, self.text, self.plan, self.report, self.everything = folder, text, plan, report, everything
+        self.document, self.sheet, self.sheets = document, sheet, sheets
+        self.feeling: dict | None = None
         self.progress, self.wait = progress, wait
         self.phase = ""
         self.number, self.written = 1, 0
@@ -71,7 +76,13 @@ class Pages:
         path = self.folder / "rest.txt"
         return path.read_text().strip() if path.exists() else ""
 
+    def more(self) -> bool:
+        """Whether something is left for another page."""
+        return self.sheet < self.sheets if self.document else bool(self.rest)
+
     def total(self) -> int:
+        if self.document:
+            return self.number + (self.sheets - self.sheet if self.everything else 0)
         on_page = max(1, len(self.text) - len(self.rest))
         return self.number + (math.ceil(len(self.rest) / on_page) if self.everything else 0)
 
@@ -79,7 +90,7 @@ class Pages:
         minutes = self.report.get("minutes") or 0
         this = 0 if self.written >= self.number else minutes * (100 - (self.job.get("percent") or 0)) / 100
         return {"now": self.number, "total": self.total(), "written": self.written, "rest_characters": len(self.rest),
-                "minutes_left": round(this + minutes * (self.total() - self.number)),
+                "minutes_left": round(this + minutes * (self.total() - self.number)), "feeling": self.feeling,
                 "rest_text": self.rest if self.phase != "write" else ""}
 
     # --- the run
@@ -91,21 +102,29 @@ class Pages:
             try:
                 if not refused:
                     self._write()
+            except legacy.Stopped:
+                self.job = {"state": "stopped"}
+                self._told(self.job)
             except ValueError as error:                   # the new page was moved in the last moment: nothing is written yet
                 if self.number == 1 or isinstance(error, legacy.PlotterError):
                     raise
                 refused, self.number, self.rest = str(error), self.number - 1, self.text
+                self.sheet -= 1
                 self.job = {"state": "done", "percent": 100}
             if self.job["state"] != "done" or self.stopped.is_set():
                 self.phase = ""
                 return
-            if not (self.everything and self.rest) or not self._next_page(refused):
+            if not (self.everything and self.more()) or not self._next_page(refused):
                 break
             refused = ""
         self.phase = "" if self.stopped.is_set() or not self.everything else "finished"
         station.show("M70 S4", "M300 K4")
 
     def _write(self) -> None:
+        if self.plan.get("felt"):
+            self.phase, self.feeling = "feel", {"round": 0, "rounds": 0, "found": 0, "spots": 0}
+            feel.feel(self.folder, lambda *told: setattr(self, "feeling", dict(zip(("round", "rounds", "found", "spots"), told))))
+            self.phase, self.feeling = "write", None
         self.job = station.write(self.folder / "job.gcode", self._told, self.number, self.total())
         self._told(self.job)
         if self.job["state"] == "failed":
@@ -134,9 +153,12 @@ class Pages:
             path = self.folder / "bed.jpg"
             cv2.imwrite(str(path), photo, [cv2.IMWRITE_JPEG_QUALITY, 95])
             text = self.folder / "text.txt"
-            text.write_text(self.rest)
+            text.write_text("" if self.document else self.rest)
             try:
-                report = station.prepare(text, self.folder, photo_path=path, **self.plan)
+                if self.document:
+                    report = station.prepare_document(self.document, self.folder, self.sheet + 1, photo_path=path, **self.plan)
+                else:
+                    report = station.prepare(text, self.folder, photo_path=path, **self.plan)
             except (ValueError, RuntimeError) as error:
                 if isinstance(error, legacy.PlotterError):
                     raise
@@ -146,6 +168,7 @@ class Pages:
             if self._count_down(photo):
                 self.text, self.report, self.rest = self.rest, report, self._rest()
                 self.number += 1
+                self.sheet += 1
                 self.swap, self.job = None, {"state": "idle"}
                 return True
             if self.stopped.is_set() or self.enough.is_set():

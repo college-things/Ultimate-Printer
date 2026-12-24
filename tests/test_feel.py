@@ -1,0 +1,113 @@
+"""Feeling the paper on the lines that are about to be written. Nothing is plugged in: the paper is made up."""
+import json
+
+import cv2
+import numpy as np
+import pytest
+
+from test_station import CAMERA, board, moves  # noqa: F401
+from writemachine import feel, legacy, station
+
+
+def arch(x, y):
+    """A notebook with its fold on the right: 3 mm high at the left, 7.5 beside the fold."""
+    return 3 + 4.5 * (np.asarray(x) - 60) ** 2 / 130 ** 2 + 0.004 * (np.asarray(y) - 100)
+
+
+def true_heights(seen):
+    """Height of the paper at places as the camera sees them."""
+    h = np.full(len(seen), 4.0)
+    for _ in range(12):
+        h = arch(*feel.under(seen, h, CAMERA).T)
+    return h
+
+
+@pytest.fixture
+def page(board, tmp_path, monkeypatch):  # noqa: F811
+    """A page planned for paper that is 2 mm high everywhere, and a pen that leaves ink only where it reaches the real one."""
+    monkeypatch.setattr(station, "CAMERA", tmp_path / "camera.json")
+    CAMERA.save(tmp_path / "camera.json")
+    pen = station.Pen(dx=-11, dy=19, z_offset=6.2)
+    pen.save()
+    words, lines = [], ["G90", "G1 Z10.700 F600"]
+    for y in range(60, 180, 20):
+        for x in range(65, 180, 14):
+            line = np.c_[np.linspace(x, x + 9, 10), y + 2 * np.sin(np.linspace(0, 3, 10))]
+            words.append({"text": "м", "row": 1, "strokes": [np.c_[line, np.full(10, 2.0)].tolist()]})
+            sent = pen.sent(line)
+            lines += [f"G0 X{sent[0][0]:.3f} Y{sent[0][1]:.3f} F6000", "G1 Z6.200 F600"]
+            lines += [f"G1 X{a:.3f} Y{b:.3f} F1500" for a, b in sent[1:]] + ["G1 Z10.700 F600"]
+    (tmp_path / "strokes.json").write_text(json.dumps({"words": words}))
+    (tmp_path / "job.gcode").write_text("\n".join(lines) + "\n")
+    page_photo = np.full((40, 30, 3), 200, np.uint8)
+
+    def photograph(path):
+        cv2.imwrite(str(path), page_photo)
+        return page_photo
+
+    def ink(before, after, spot, height, camera):
+        place = spot.seen.mean(axis=0)[None]
+        return (30.0, 1.0) if height - feel.STEP / 2 <= true_heights(place)[0] else (2.0, 1.0)
+
+    monkeypatch.setattr(station, "photograph", photograph)
+    monkeypatch.setattr(feel, "ink", ink)
+    station.send("G28 X", "G28 Y", "G28 Z")
+    return tmp_path
+
+
+def test_the_arch_is_found_and_the_writing_follows_it(page, board):  # noqa: F811
+    touches = feel.feel(page)
+    assert len(touches) >= 6
+    for x, y, height in touches:
+        assert height == pytest.approx(arch(x, y), abs=feel.STEP / 2 + 0.1)
+    pen, x, y, z, down = station.Pen.load(), 0, 0, 0, []
+    for line in station.check(page / "job.gcode"):
+        if line[0] == "G" and " X" in line:
+            x, y, z = (float(part[1:]) for part in line.split()[1:4])
+            if line.startswith("G1") and len(line.split()) == 5:
+                down.append((*pen.tip(np.array([[x, y]]))[0], z))
+    down = np.array([d for d in down if d[2] - arch(d[0], d[1]) < 8])
+    # The pen is pressed 2 mm everywhere. Left on level paper it would have been 7 mm too low beside the fold, and gives 4.
+    assert np.abs(down[:, 2] - pen.z_offset + 2 - arch(down[:, 0], down[:, 1])).max() < 0.5
+
+
+def test_marks_lie_inside_the_letters(page, board):  # noqa: F811
+    """At the height where the pen meets the paper it is where the letter will be."""
+    strokes = feel._strokes(page)
+    for spot in feel.choose(feel.pieces(strokes, CAMERA)):
+        real = true_heights(spot.seen)
+        mark = spot.at(float(real.mean()) + 0.4, CAMERA)                  # half a step off, as it may come out
+        assert np.hypot(*(mark - feel.under(spot.seen, real, CAMERA)).T).max() < 0.3
+
+
+def test_a_pen_that_leaves_nothing_stops_the_page(page, monkeypatch):
+    before = (page / "job.gcode").read_text()
+    monkeypatch.setattr(feel, "ink", lambda *a: (1.0, 1.0))
+    with pytest.raises(ValueError, match="is it open"):
+        feel.feel(page)
+    assert (page / "job.gcode").read_text() == before
+
+
+def test_a_stop_is_a_stop(page, monkeypatch):
+    monkeypatch.setattr(station, "_run", lambda *a, **k: {"state": "stopped"})
+    with pytest.raises(legacy.Stopped):
+        feel.feel(page)
+
+
+def test_places_are_spread_over_the_page(page):
+    places = np.array([s.seen.mean(axis=0) for s in feel.choose(feel.pieces(feel._strokes(page), CAMERA))])
+    assert len(places) == feel.SPOTS and np.ptp(places[:, 0]) > 90 and np.ptp(places[:, 1]) > 80
+
+
+def test_ink_is_told_from_paper(board):  # noqa: F811
+    """Drawn on a picture of squared paper: a line that is there, and one that is not."""
+    paper = np.full((2400, 1800), 205, np.uint8)
+    paper[::60] = paper[:, ::60] = 170
+    paper = cv2.cvtColor(cv2.GaussianBlur(paper, (0, 0), 1.5), cv2.COLOR_GRAY2BGR)
+    spot = feel.Spot(feel.sight(np.c_[np.linspace(100, 103, 13), np.full(13, 100.0)], 3.0, CAMERA), 3.0)
+    from writemachine.registration import apply_homography
+    there = apply_homography(np.linalg.inv(CAMERA.to_bed), spot.seen)
+    drawn = paper.copy()
+    cv2.polylines(drawn, [np.round(there * 16).astype(np.int32)[:, None]], False, (120, 70, 60), 4, cv2.LINE_AA, 4)
+    assert feel.ink(paper, drawn, spot, 3.0, CAMERA)[0] > feel.INK * 2
+    assert feel.ink(paper, paper, spot, 3.0, CAMERA)[0] < feel.INK / 2

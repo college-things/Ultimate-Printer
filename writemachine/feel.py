@@ -1,0 +1,229 @@
+"""Finds how high the paper lies by touch, and leaves nothing to see.
+
+A thick notebook arches beside its fold by more than the pen is lifted, and a photo tells its height only to a millimetre
+or three. Test marks tell it, but they stay on the page. So the pen feels its way down on pieces of the very lines it is
+about to write, spread over the page: a little lower each time, with a photo after each round, until every piece shows
+ink. Then the program is bent to what was found, and the writing goes over the marks.
+
+Where a letter stands is known from the photo; where that is on the bed depends on the paper's height there. So the
+pen's place moves with every step down, along the camera's line of sight: whatever height it meets the paper at, it
+meets it inside the letter.
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from . import legacy, station
+from .registration import Camera
+
+STEP = 0.8                      # mm between two rounds
+LONG = 3.0                      # mm of a line that are drawn to feel the paper
+SPOTS = 7
+APART = 14.0                    # mm between two of them at least
+ABOVE = 5.0                     # how much higher than the photo says the first round is
+HIGHEST = 11.0                  # mm; a higher notebook does not go under the head
+BELOW = 2.5                     # how much lower than the photo says the last round is
+INK = 8.0                       # grey levels a mark must be darker than the paper around it; where nothing was written it stays under 4
+REACH = 80.0                    # mm over which the surface may bend
+
+
+@dataclass
+class Spot:
+    """A piece of a line that will be written. `seen`: its points as the camera sees them on the bare plate."""
+    seen: np.ndarray
+    guess: float                # height there, from the photo
+    top: float = 0.0            # the first height tried
+    found: float | None = None
+
+    def at(self, height: float, camera: Camera) -> np.ndarray:
+        """Where on the bed it is if the paper lies this high there."""
+        return under(self.seen, height, camera)
+
+
+def under(seen: np.ndarray, height, camera: Camera) -> np.ndarray:
+    centre = np.array(camera.centre)
+    return centre + (seen - centre) * (1 - np.reshape(height, (-1, 1)) / camera.height_mm)
+
+
+def sight(bed: np.ndarray, height, camera: Camera) -> np.ndarray:
+    """The other way: the place on the plate that a point this high above the bed hides from the camera."""
+    centre = np.array(camera.centre)
+    return centre + (bed - centre) / (1 - np.reshape(height, (-1, 1)) / camera.height_mm)
+
+
+def _terms(seen: np.ndarray, middle: np.ndarray) -> np.ndarray:
+    u, v = ((np.atleast_2d(seen) - middle) / REACH).T
+    return np.c_[np.ones(len(u)), u, v, u * u, u * v, v * v]
+
+
+class Surface:
+    """The paper's height over places as the camera sees them: a plane that may bend."""
+
+    def __init__(self, terms: np.ndarray, middle: np.ndarray):
+        self.terms, self.middle = terms, middle
+
+    def __call__(self, seen: np.ndarray) -> np.ndarray:
+        return _terms(seen, self.middle) @ self.terms
+
+    @classmethod
+    def of(cls, seen: np.ndarray, heights: np.ndarray) -> "Surface":
+        middle = seen.mean(axis=0)
+        return cls(np.linalg.lstsq(_terms(seen, middle), heights, rcond=None)[0], middle)
+
+    def through(self, spots: list[Spot]) -> "Surface":
+        """The same surface moved to where the paper was felt. It would rather shift than tilt, and rather tilt than bend."""
+        places = np.array([s.seen.mean(axis=0) for s in spots])
+        off = np.array([s.found for s in spots]) - self(places)
+        a = np.r_[_terms(places, self.middle) / 0.3, np.diag(1 / np.array([10, 4, 4, 3, 3, 3.0]))]
+        return Surface(self.terms + np.linalg.lstsq(a, np.r_[off / 0.3, np.zeros(6)], rcond=None)[0], self.middle)
+
+
+def _strokes(folder: Path) -> list[np.ndarray]:
+    words = json.loads((folder / "strokes.json").read_text())["words"]
+    return [np.array(stroke, float) for word in words for stroke in word["strokes"] if len(stroke) > 1]
+
+
+def surface(strokes: list[np.ndarray], camera: Camera) -> Surface:
+    """The one the program was planned on."""
+    points = np.vstack(strokes)
+    return Surface.of(sight(points[:, :2], points[:, 2], camera), points[:, 2])
+
+
+def pieces(strokes: list[np.ndarray], camera: Camera) -> list[Spot]:
+    """Every fairly straight piece of the lines that is long enough to feel the paper with."""
+    out = []
+    for stroke in strokes:
+        way = np.r_[0, np.cumsum(np.hypot(*np.diff(stroke[:, :2], axis=0).T))]
+        for start in np.arange(0, way[-1] - LONG + 1e-6, LONG):
+            s = start + np.linspace(0, LONG, 13)
+            piece = np.c_[[np.interp(s, way, stroke[:, i]) for i in range(3)]].T
+            if np.hypot(*(piece[-1, :2] - piece[0, :2])) > 0.75 * LONG:
+                out.append(Spot(sight(piece[:, :2], piece[:, 2], camera), float(piece[:, 2].mean())))
+    return out
+
+
+def choose(all_: list[Spot], count: int = SPOTS) -> list[Spot]:
+    """The outermost ones first, then always the one farthest from those taken: heights between them are then known best."""
+    if not all_:
+        return []
+    places = np.array([s.seen.mean(axis=0) for s in all_])
+    away = np.hypot(*(places - places.mean(axis=0)).T)
+    taken: list[int] = []
+    while len(taken) < min(count, len(all_)):
+        best = int(np.argmax(away))
+        if taken and away[best] < APART:
+            break
+        taken.append(best)
+        near = np.hypot(*(places - places[best]).T)
+        away = near if len(taken) == 1 else np.minimum(away, near)
+    return [all_[i] for i in taken]
+
+
+def ink(before: np.ndarray, after: np.ndarray, spot: Spot, height: float, camera: Camera) -> tuple[float, float]:
+    """How much darker than the paper around it the piece became, and how uneven that paper is."""
+    path, scale, room = spot.at(height, camera), 12.0, 4.0
+    low, size = path.min(axis=0) - room, np.ptp(path, axis=0) + 2 * room
+    marks = station._new_marks(before, after, camera, height, *low, *size, scale)
+    points = (path - low) * scale
+
+    def dark(dx: float, dy: float) -> float:
+        x, y = (points + np.array([dx, dy]) * scale).astype(np.float32).T
+        return float(cv2.remap(marks, x[None], y[None], cv2.INTER_LINEAR).mean())
+
+    near = np.arange(-0.6, 0.61, 0.15)
+    ring = [dark(r * np.cos(a), r * np.sin(a)) for r in (1.6, 2.2, 2.8) for a in np.linspace(0, 2 * np.pi, 16, endpoint=False)]
+    return max(dark(x, y) for x in near for y in near) - float(np.median(ring)), float(np.std(ring))
+
+
+def _round(spots: list[tuple[Spot, float]], wet: Spot | None, pen: station.Pen, camera: Camera) -> list[str]:
+    """One round: each piece there and back twice at its height, high up in between."""
+    lines = ["G90", f"G1 Z{station.PARK_Z:.2f} F600"]
+    # A gel pen that hung in the air for a while leaves nothing at first; it starts on a mark that is there already.
+    for spot, height in ([(wet, wet.found - STEP)] if wet else []) + spots:
+        path = station._to_machine(spot.at(height + STEP / 2, camera), pen)
+        there = [f"G1 X{x:.2f} Y{y:.2f} F900" for x, y in path]
+        lines += [f"G0 X{path[0][0]:.2f} Y{path[0][1]:.2f} F6000", f"G1 Z{pen.touch(height):.2f} F480",
+                  *there, *there[-2::-1], *there[1:], *there[-2::-1], f"G1 Z{station.PARK_Z:.2f} F600"]
+    return lines + ["M400"]
+
+
+def feel(folder: Path, told=None) -> list[tuple[float, float, float]]:
+    """MOVES, PEN DOWN. Feels the paper on the lines of the program in `folder` and bends that program to it.
+
+    Returns the places that were touched: x, y and the paper's height, in millimetres."""
+    station._need_home()
+    pen, camera, strokes = station.Pen.load(), Camera.load(station.CAMERA), _strokes(folder)
+    spots = choose(pieces(strokes, camera))
+    if not spots:
+        raise ValueError("there is no line on this page that is long enough to feel the paper with")
+    for spot in spots:
+        spot.top = min(HIGHEST, max(spot.guess + ABOVE, 6.0))
+    before = station.photograph(folder / "feel-0.jpg")
+    planned = folder / "bed.jpg"
+    if planned.exists() and station.moved(cv2.imread(str(planned)), before, camera) > 0.5:
+        raise ValueError("the notebook has moved since the text was laid out: lay it out again")
+    rounds = int(np.ceil(max(s.top - s.guess + BELOW for s in spots) / STEP)) + 1
+    wet: Spot | None = None
+    for number in range(rounds):
+        now = [(s, s.top - number * STEP) for s in spots if s.found is None and s.top - number * STEP > max(-1.0, s.guess - BELOW - STEP)]
+        if not now:
+            break
+        if told:
+            told(number, rounds, len(spots) - len(now), len(spots))
+        state = station._run(_round(now, wet, pen, camera), f"G1 Z{station.PARK_Z:.2f} F600", None, station.eye())
+        if state["state"] == "stopped":
+            raise legacy.Stopped("stopped while feeling the paper")
+        if state["state"] != "done":
+            raise legacy.PlotterError(state.get("error") or "the paper could not be felt")
+        after = station.photograph(folder / "feel-1.jpg")
+        for spot, height in now:
+            strength, uneven = ink(before, after, spot, height + STEP / 2, camera)
+            if strength > max(INK, 2.5 * uneven):
+                spot.found = height + STEP / 2
+                wet = wet or spot
+    found = [s for s in spots if s.found is not None]
+    if len(found) < min(3, len(spots)):
+        raise ValueError(f"the pen left ink in only {len(found)} of {len(spots)} places: is it open, and is the notebook under it?")
+    bend(folder, surface(strokes, camera), surface(strokes, camera).through(found), pen, camera)
+    touches = [(*s.at(s.found, camera).mean(axis=0).round(2).tolist(), round(s.found, 2)) for s in found]
+    (folder / "touches.json").write_text(json.dumps(touches))
+    return touches
+
+
+def bend(folder: Path, old: Surface, new: Surface, pen: station.Pen, camera: Camera) -> None:
+    """The same writing on another surface: every point stays where the camera sees it, and the pen keeps its distance."""
+    path, out = folder / "job.gcode", []
+    x = y = z = None
+    for line in station.check(path):
+        given = dict((axis, float(value)) for axis, value in re.findall(r"([XYZ])(-?\d+(?:\.\d+)?)", line))
+        if not re.match(r"G[01]\b", line) or not given:
+            out.append(line)
+            continue
+        x, y, z = given.get("X", x), given.get("Y", y), given.get("Z", z)
+        feed = re.search(r"\bF[\d.]+", line)
+        if x is None:                                     # straight up, before the first place is known: high enough for any
+            out.append(f"G1 Z{station.PARK_Z:.3f} F600")
+            continue
+        bed = pen.tip(np.array([[x, y]]))
+        height = 0.0
+        for _ in range(4):                                # the height is known by what the camera sees, and that by the height
+            seen = sight(bed, height, camera)
+            height = float(old(seen)[0])
+        now = float(new(seen)[0])
+        to = station._to_machine(under(seen, now, camera), pen)[0]
+        out.append(f"{line[:2]} X{to[0]:.3f} Y{to[1]:.3f} Z{max(0.0, z + now - height):.3f}" + (f" {feed[0]}" if feed else ""))
+    flat = folder / "job-as-planned.gcode"
+    shutil.copy(path, flat)
+    path.write_text("\n".join(out) + "\n")
+    try:
+        station.check(path)
+    except ValueError:
+        shutil.copy(flat, path)
+        raise

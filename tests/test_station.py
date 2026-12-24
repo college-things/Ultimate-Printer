@@ -52,6 +52,7 @@ def board(monkeypatch, tmp_path):
         config.write_text(json.dumps({"z_scale": 1.0}))
         monkeypatch.setattr(station, "PLOTTER", config)
         monkeypatch.setattr(station, "PEN", tmp_path / "pen.json")
+        monkeypatch.setattr(station, "UNREADABLE", tmp_path / "unreadable")
         monkeypatch.setattr(station, "eye", lambda: Eye())
         yield port
         server.shutdown()
