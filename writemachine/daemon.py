@@ -59,11 +59,25 @@ class Plotter:
         return reply
 
     def _run(self, lines: list[str]) -> None:
+        from . import carry_on
+        page = any(line.startswith("M73") for line in lines)     # not a test or a touch: worth going on with after a power cut
+
+        def told(i: int, n: int) -> None:
+            self.job.update(percent=100 * i // n)
+            if page:
+                carry_on.reached(i)
+
         try:
+            if page:
+                carry_on.keep(lines)
             with self.lock:
-                self.link.stream(lines, progress=lambda i, n: self.job.update(percent=100 * i // n), should_stop=self.stop.is_set)
+                self.link.stream(lines, progress=told, should_stop=self.stop.is_set)
+            if page:
+                carry_on.forget()
             self.job.update(state="done", percent=100)
         except legacy.Stopped:
+            if page:
+                carry_on.forget()
             self.job.update(state="stopped")
         except Exception as error:
             self.job.update(state="failed", error=str(error))

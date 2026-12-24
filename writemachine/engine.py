@@ -21,7 +21,7 @@ from pathlib import Path
 
 import cv2
 
-from . import daemon, legacy, station
+from . import carry_on, daemon, legacy, station
 from .pages import Pages
 from .phone import PhoneError
 
@@ -94,6 +94,8 @@ class Engine:
 
     def stage(self) -> str:
         if self.doing:
+            if self.doing == "carry_on":
+                return "write"
             return self.pages.phase or self.doing if self.doing == "write" and self.pages else self.doing
         if not self.seen_plotter["connected"]:
             return "disconnected"
@@ -114,7 +116,7 @@ class Engine:
                 pass
         return {"stage": self.stage(), "error": self.error, "said": self.said, "plotter": self.seen_plotter, "phone": self.seen_phone,
                 "calibrated": station.CAMERA.exists(), "pencil": self.pencil(), "lift_speed": station.Pen.load().lift_speed,
-                "long_pen": station.too_long(), "port": self.port,
+                "cut_off": carry_on.waiting(), "long_pen": station.too_long(), "port": self.port,
                 "page": self.page, "report": self.report, "job": self.job, "pictures": pictures,
                 "pages": self.pages.state() if self.pages else None, "swap": self.pages.swap if self.pages and self.doing else None}
 
@@ -262,6 +264,20 @@ class Engine:
         if report.get("unchecked"):
             self.said = "the words were not read back: some may be hard to read"
 
+    def _forget(self, ask) -> None:
+        carry_on.forget()
+
+    def _carry_on(self, ask) -> None:
+        self.page = self.report = None
+        awake = subprocess.Popen(["/usr/bin/caffeinate", "-i"])
+        try:
+            self.job = carry_on.carry_on(self.folder, lambda job: setattr(self, "job", dict(job)))
+            if self.job["state"] == "failed":
+                raise RuntimeError(self.job.get("error", "writing failed"))
+            station.photograph(self.folder / "written.jpg")
+        finally:
+            awake.terminate()
+
     def _write(self, ask) -> None:
         # A page takes many minutes; a Mac that falls asleep would leave the pen on the paper until the board lifts it.
         awake = subprocess.Popen(["/usr/bin/caffeinate", "-i"])
@@ -274,7 +290,7 @@ class Engine:
             awake.terminate()
 
 
-ACTIONS = {"connect", "home", "resume", "calibrate", "find", "set_pen", "park", "test_pen", "test_lifts", "plan", "copy", "write"}
+ACTIONS = {"connect", "home", "resume", "calibrate", "find", "set_pen", "park", "test_pen", "test_lifts", "plan", "copy", "write", "carry_on", "forget"}
 
 
 def serve(engine: Engine, port: int = PORT) -> ThreadingHTTPServer:
