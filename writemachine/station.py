@@ -592,6 +592,13 @@ def prepare(text_path: Path, folder: Path, hand: str = "", size: float = 1.0, ro
     return _plan("plan", folder, photo_path, height, touches, *ask)
 
 
+def prepare_document(path: Path, folder: Path, sheet: int = 1, height: float | None = None, photo_path: Path | None = None,
+                     touches: list | None = None) -> dict:
+    """MOVES unless a photo is given. One sheet of a paper made in Zoshyt, Inkwell's page editor, to checked G-code: every
+    text, formula and drawing at the squares where it stands there."""
+    return _plan("plan", folder, photo_path, height, touches, "--document", str(path), "--sheet", str(sheet))
+
+
 def copy(original: Path, folder: Path, part: str = "", at: str = "", seed: int = 1, height: float | None = None,
          photo_path: Path | None = None, touches: list | None = None) -> dict:
     """MOVES unless a photo is given. The writing on a photo of a squared page to G-code for the page on the bed, square for

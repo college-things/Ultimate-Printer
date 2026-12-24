@@ -112,6 +112,26 @@ def test_the_layout_asked_for_reaches_every_page(desk, board, monkeypatch):  # n
     assert asked[1]["touches"] == desk.laid_out["touches"] == [(88, 182, 0), (170, 182, 1)]
 
 
+def test_plans_a_sheet_of_a_paper_from_the_page_editor(desk, board, monkeypatch):  # noqa: F811
+    asked = []
+    inkplot = station._inkplot
+    monkeypatch.setattr(station, "_inkplot", lambda *a, **k: asked.append(a) or inkplot(*a, **k))
+    do(desk, action="home", clear=True)
+    paper = {"items": [{"kind": "text", "text": "Сила"}]}
+    assert do(desk, action="plan", document=paper, sheet=2)["stage"] == "planned"
+    told = asked[-1]
+    assert told[told.index("--sheet") + 1] == "2" and "--text" not in told
+    with open(told[told.index("--document") + 1]) as file:
+        assert json.load(file) == paper
+    assert do(desk, action="write")["stage"] in ("written", "finished", "homed", "stopped")
+    assert desk.pages.state()["total"] == 1
+
+
+def test_an_empty_paper_is_refused(desk, board):  # noqa: F811
+    do(desk, action="home", clear=True)
+    assert "empty" in do(desk, action="plan", document={"items": []})["error"]
+
+
 def test_a_long_pen_goes_on_from_the_height_it_was_left_at(desk, board, monkeypatch):  # noqa: F811
     assert not desk.state()["long_pen"]
     pen = station.Pen.load()

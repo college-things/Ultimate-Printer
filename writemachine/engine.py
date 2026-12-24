@@ -189,6 +189,8 @@ class Engine:
             raise RuntimeError(f"at {found['speed']:g} mm/s the lift lost {abs(found['off_mm'])} mm: the old speed stays")
 
     def _plan(self, ask) -> None:
+        if ask.get("document") is not None:
+            return self._plan_document(ask)
         if not ask.get("text", "").strip():
             raise Refused("there is no text")
         self.report = None
@@ -199,8 +201,25 @@ class Engine:
                          "lines": float(ask.get("lines", 1)), "seed": int(ask.get("seed", 1))}
         if ask.get("touches"):                            # the plate and the straps tilt the next page like this one
             self.laid_out["touches"] = [tuple(float(v) for v in touch) for touch in ask["touches"]]
-        self.report = station.prepare(text, self.folder, rows=ask.get("rows", ""), height=ask.get("height"), **self.laid_out)
-        if self.report.get("unchecked"):
+        self._planned(station.prepare(text, self.folder, rows=ask.get("rows", ""), height=ask.get("height"), **self.laid_out))
+
+    def _plan_document(self, ask) -> None:
+        document, sheet = ask["document"], int(ask.get("sheet", 1))
+        if not isinstance(document, dict) or not document.get("items"):
+            raise Refused("the paper is empty")
+        self.report = None
+        self.folder.mkdir(parents=True, exist_ok=True)
+        path = self.folder / "document.json"
+        path.write_text(json.dumps(document, ensure_ascii=False))
+        # Its next sheet is planned on its own, so there is no text that goes on by itself.
+        (self.folder / "text.txt").write_text("")
+        self.laid_out = {}
+        touches = [tuple(float(v) for v in touch) for touch in ask.get("touches") or []]
+        self._planned(station.prepare_document(path, self.folder, sheet, height=ask.get("height"), touches=touches or None))
+
+    def _planned(self, report: dict) -> None:
+        self.report = report
+        if report.get("unchecked"):
             self.said = "the words were not read back: some may be hard to read"
 
     def _write(self, ask) -> None:
