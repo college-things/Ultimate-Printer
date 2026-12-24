@@ -217,6 +217,20 @@ def test_a_phone_on_the_charger_is_found_over_wifi_and_the_cable_comes_first(app
         eyes.PixelEye().status()
 
 
+def test_an_emulator_is_never_taken_for_the_phone(app, monkeypatch):
+    phone = Air(app)
+    monkeypatch.setattr(eyes, "_adb", lambda: "adb")
+    monkeypatch.setattr(eyes.subprocess, "run", phone)
+    phone.there = ("emulator-5554", "CABLE")
+    eye = eyes.PixelEye()
+    eye.status()
+    assert eye.serial == "CABLE"
+    monkeypatch.setattr(eyes.subprocess, "run", lambda command, **_: subprocess.CompletedProcess(
+        command, 0, "" if command[1] == "mdns" else "List of devices attached\nemulator-5554\tdevice\n", ""))
+    with pytest.raises(eyes.EyeError, match="not plugged in"):
+        eyes.PixelEye().status()
+
+
 def test_a_frozen_app_is_brought_back(phone, app, monkeypatch):
     eye, real, first = eyes.PixelEye(), eyes.http.client.HTTPConnection.getresponse, iter([True])
 

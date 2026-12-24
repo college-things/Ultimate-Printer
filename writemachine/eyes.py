@@ -170,6 +170,8 @@ class PixelEye(Eye):
         self.serial, self.port, self.chosen = serial, 0, False
 
     def _run(self, *arguments: str, timeout: float = 15) -> str:
+        # adb takes the only device there is without asking, even when that is an emulator and the phone is away.
+        self.serial = self.serial or self._choose()
         command = [_adb(), *(["-s", self.serial] if self.serial else []), *arguments]
         try:
             done = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
@@ -180,9 +182,6 @@ class PixelEye(Eye):
         said = done.stderr.strip() or done.stdout.strip() or "adb failed"
         if "unauthorized" in said:
             raise EyeError("Pixel: tap Allow USB debugging on the phone")
-        if not self.serial and ("more than one" in said or "no devices" in said) and (found := self._choose()):
-            self.serial = found
-            return self._run(*arguments, timeout=timeout)
         if self.serial and self.chosen and ("not found" in said or "offline" in said):
             self.serial, self.chosen = "", False      # the cable was pulled, or the phone left the Wi-Fi: look anew
             return self._run(*arguments, timeout=timeout)
@@ -203,7 +202,7 @@ class PixelEye(Eye):
             return [line.split() for line in said.splitlines() if line.strip()]
 
         def ready() -> list[str]:
-            names = [line[0] for line in adb("devices") if line[1:] == ["device"]]
+            names = [line[0] for line in adb("devices") if line[1:] == ["device"] and not line[0].startswith("emulator-")]
             return [n for n in names if not self._wireless(n)] or names
 
         there = ready()
@@ -212,6 +211,8 @@ class PixelEye(Eye):
                 if len(line) == 3 and line[1].startswith("_adb-tls-connect"):
                     adb("connect", line[2])
             there = ready()
+        if not there and any(line[0].startswith("emulator-") for line in adb("devices")):
+            raise EyeError("Pixel: the phone is not plugged in, or its USB debugging is off")
         self.chosen = len(there) == 1 or bool(there) and all(self._wireless(n) for n in there)
         return there[0] if self.chosen else ""
 
