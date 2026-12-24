@@ -558,8 +558,11 @@ def _plan(command: str, folder: Path, photo_path: Path | None, height: float | N
     if height is not None:
         # Such paper is taken for level unless touch says otherwise: the photo saw a slope of 1.7 mm on a page that touch
         # found level to 0.3, and the writing came out dark on one side and faint on the other.
-        heights = ["--height", str(height)]
-        for x, y, mm in level(page["corners_mm"], touches or [(0, 0, height)]):
+        # Four touches or more say how the page arches, and Inkwell bends its surface to them; made level first, they lost
+        # 2.5 mm beside the fold of a thick notebook.
+        arched = len(touches or []) >= 4
+        heights = [] if arched else ["--height", str(height)]
+        for x, y, mm in touches if arched else level(page["corners_mm"], touches or [(0, 0, height)]):
             heights += ["--touch", f"{x:.2f},{y:.2f},{mm:.2f}"]
     whole = [command, "--photo", str(photo_path), "--upright", "--camera", str(CAMERA), "--settings", str(_settings(folder, height is not None, page["height_mm"] if height is None else height)),
              "--out", str(folder), *ask, *heights]

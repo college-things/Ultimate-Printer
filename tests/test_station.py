@@ -445,6 +445,23 @@ def test_a_page_touched_twice_may_lie_lower_on_one_side():
     assert -0.7 <= left[2] and right[2] <= 2.3                                     # never far past what was touched
 
 
+def test_a_page_touched_in_four_places_may_arch(tmp_path, monkeypatch):
+    asked = []
+
+    def inkplot(*ask, patience=0):
+        asked.append(ask)
+        (tmp_path / "page.json").write_text(json.dumps({"height_mm": 5, "corners_mm": [[58, 23], [189, 23], [189, 219], [58, 219]]}))
+        (tmp_path / "job.gcode").write_text(PAGE)
+        (tmp_path / "report.json").write_text(json.dumps({"words": 40, "words_read": 30}))
+
+    monkeypatch.setattr(station, "_inkplot", inkplot)
+    touches = [(64, 60, 5.8), (64, 150, 5.6), (150, 205, 3.4), (180, 20, 3.7)]
+    station.prepare(tmp_path / "t.txt", tmp_path, photo_path=tmp_path / "bed.jpg", touches=touches)
+    plan = asked[-1]
+    assert "--height" not in plan
+    assert [plan[i + 1] for i, word in enumerate(plan) if word == "--touch"] == ["64.00,60.00,5.80", "64.00,150.00,5.60", "150.00,205.00,3.40", "180.00,20.00,3.70"]
+
+
 def test_the_pen_crosses_the_straps_high_up():
     page = ["M73 P0 R12 C1 D1", "G90", "G1 Z8.48 F600", "G0 X77.02 Y3.695 F6000", "G1 X78 Y3 Z4 F900", "M400"]
     lines = station._over_the_straps(page)
