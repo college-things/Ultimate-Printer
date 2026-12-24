@@ -27,9 +27,10 @@ STEP = 0.8                      # mm between two rounds
 LONG = 3.0                      # mm of a line that are drawn to feel the paper
 SPOTS = 7
 APART = 14.0                    # mm between two of them at least
-ABOVE = 5.0                     # how much higher than the photo says the first round is
+ABOVE = 5.0                     # how much higher than the photo says the first round is: beside the fold a page arches
 HIGHEST = 11.0                  # mm; a higher notebook does not go under the head
-BELOW = 2.5                     # how much lower than the photo says the last round is
+BELOW = 4.0                     # how much lower than the photo says the last round may be: as far as the pen's springs give way
+                                # (a thick notebook lay 2.5 mm lower than its photo said)
 INK = 8.0                       # grey levels a mark must be darker than the paper around it; where nothing was written it stays under 4
 REACH = 80.0                    # mm over which the surface may bend
 
@@ -143,15 +144,16 @@ def ink(before: np.ndarray, after: np.ndarray, spot: Spot, height: float, camera
 
 
 def _round(spots: list[tuple[Spot, float]], wet: Spot | None, pen: station.Pen, camera: Camera) -> list[str]:
-    """One round: each piece there and back twice at its height, high up in between."""
+    """One round: each piece there and back twice at its height, above the highest page in between."""
+    over = pen.touch(HIGHEST + 2.5)                       # all pieces lie between the straps, which are higher
     lines = ["G90", f"G1 Z{station.PARK_Z:.2f} F600"]
     # A gel pen that hung in the air for a while leaves nothing at first; it starts on a mark that is there already.
     for spot, height in ([(wet, wet.found - STEP)] if wet else []) + spots:
         path = station._to_machine(spot.at(height + STEP / 2, camera), pen)
         there = [f"G1 X{x:.2f} Y{y:.2f} F900" for x, y in path]
         lines += [f"G0 X{path[0][0]:.2f} Y{path[0][1]:.2f} F6000", f"G1 Z{pen.touch(height):.2f} F480",
-                  *there, *there[-2::-1], *there[1:], *there[-2::-1], f"G1 Z{station.PARK_Z:.2f} F600"]
-    return lines + ["M400"]
+                  *there, *there[-2::-1], *there[1:], *there[-2::-1], f"G1 Z{over:.2f} F600"]
+    return lines + [f"G1 Z{station.PARK_Z:.2f} F600", "M400"]
 
 
 def feel(folder: Path, told=None) -> list[tuple[float, float, float]]:
@@ -172,11 +174,11 @@ def feel(folder: Path, told=None) -> list[tuple[float, float, float]]:
     rounds = int(np.ceil(max(s.top - s.guess + BELOW for s in spots) / STEP)) + 1
     wet: Spot | None = None
     for number in range(rounds):
-        now = [(s, s.top - number * STEP) for s in spots if s.found is None and s.top - number * STEP > max(-1.0, s.guess - BELOW - STEP)]
+        now = [(s, s.top - number * STEP) for s in spots if s.found is None and s.top - number * STEP > max(-1.0, s.guess - BELOW)]
         if not now:
             break
         if told:
-            told(number, rounds, len(spots) - len(now), len(spots))
+            told(number, rounds, sum(s.found is not None for s in spots), len(spots))
         state = station._run(_round(now, wet, pen, camera), f"G1 Z{station.PARK_Z:.2f} F600", None, station.eye())
         if state["state"] == "stopped":
             raise legacy.Stopped("stopped while feeling the paper")

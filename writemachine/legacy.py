@@ -138,6 +138,9 @@ class SimulatedPort:
         return self.queue.pop(0) if self.queue else b""
 
 
+PROBE = 999_999_999      # no program is that long
+
+
 def number_line(number: int, line: str) -> str:
     """`N<number> <line>*<sum>`, so that the board notices a character lost or changed on the way."""
     body, total = f"N{number} {line}", 0
@@ -216,70 +219,79 @@ class Link:
         sent = 0
         first = 0                       # the number of the line that is answered next
         stuck, last = 0, -1             # how often the same line was asked for on end
-        nudged = time.monotonic()
+        asked = False                   # the board was asked what it waits for; no new line goes out until it has said
 
         def put(number: int, line: str) -> None:
             self.port.write(((number_line(number, line) if numbered else line) + "\n").encode("ascii"))
 
+        def heard() -> str:
+            raw = self.port.readline()
+            text = raw.decode("ascii", errors="replace").strip() if raw else ""
+            if text:
+                self.log.append(text)
+            if text.startswith("error:"):
+                raise Stopped("stopped with the plotter's button") if "stopped by button" in text else PlotterError(f"{waiting[0] if waiting else 'nothing'} -> {text}")
+            return text
+
+        def taken() -> None:
+            nonlocal first
+            if not waiting:
+                raise PlotterError("the plotter answers more lines than it was sent")
+            waiting.popleft()
+            first += 1
+
         def again(wanted: int) -> None:
-            """The board did nothing of line `wanted` and of what came after it. What came before gets its `ok` yet."""
-            nonlocal first, stuck, last
-            if not first <= wanted < first + len(waiting):
-                return                  # it has them all, and an `ok` is still to come
+            """The board waits for line `wanted`. What came before it gets its `ok` yet, what comes after it was not done."""
+            nonlocal stuck, last, asked
             quiet = time.monotonic()
             while first < wanted or time.monotonic() - quiet < 0.3:     # the lines under way are turned down one by one
-                raw = self.port.readline()
-                text = raw.decode("ascii", errors="replace").strip() if raw else ""
+                text = heard()
                 if text:
                     quiet = time.monotonic()
-                    self.log.append(text)
                 if text == "ok":
-                    if not waiting:
-                        raise PlotterError("the plotter answers more lines than it was sent")
-                    waiting.popleft()
-                    first += 1
-                elif text.startswith("error:"):
-                    raise Stopped("stopped with the plotter's button") if "stopped by button" in text else PlotterError(f"{waiting[0]} -> {text}")
+                    taken()
+                elif text.startswith("resend:") and text[7:].isdigit():
+                    wanted = max(wanted, min(int(text[7:]), first + len(waiting)))
                 elif time.monotonic() - quiet > self.reply_timeout:
                     raise PlotterError(f"no answer to: {waiting[0]}")
+            asked = False
+            if not waiting:
+                return                  # it has them all: it was only busy
             self.repeats += 1
-            stuck = stuck + 1 if wanted == last else 0
-            last = wanted
+            stuck = stuck + 1 if first == last else 0
+            last = first
             if stuck > 20:
                 raise PlotterError("the line to the plotter is too bad: look at the cable and the hub")
             for offset, line in enumerate(waiting):
                 put(first + offset, line)
 
         def answer() -> None:
-            nonlocal first, nudged
+            """Waits until the board is done with one line at least, or has said that it misses none."""
+            nonlocal asked
             started = nudged = time.monotonic()
+            before = first
             while True:
-                raw = self.port.readline()
-                text = raw.decode("ascii", errors="replace").strip() if raw else ""
+                text = heard()
+                if text == "ok":
+                    return taken()
                 if numbered and text.startswith("resend:"):
-                    self.log.append(text)
                     if text[7:].isdigit():
-                        again(int(text[7:]))
+                        again(min(int(text[7:]), first + len(waiting)))
+                        if first > before or not waiting:
+                            return
                     nudged = time.monotonic()
                     continue
-                if not text:
-                    if numbered and time.monotonic() - nudged > 2:      # a line may have been lost whole
-                        put(first, waiting[0])
-                        nudged = time.monotonic()
-                    if time.monotonic() - started > self.reply_timeout:
-                        raise PlotterError(f"no answer to: {waiting[0]}")
-                    if should_stop and should_stop():
-                        raise Stopped(f"stopped after {sent} lines")
+                if text:
                     continue
-                self.log.append(text)
-                if text == "ok":
-                    waiting.popleft()
-                    first += 1
-                    return
-                if text.startswith("error:"):
-                    if "stopped by button" in text:
-                        raise Stopped("stopped with the plotter's button")
-                    raise PlotterError(f"{waiting[0]} -> {text}")
+                if numbered and time.monotonic() - nudged > (10 if asked else 2):
+                    # A line may have been lost whole, or the board is only busy. A number it cannot be waiting for makes
+                    # it say which one it waits for, once it has come through all that was sent before.
+                    put(PROBE, "M400")
+                    asked, nudged = True, time.monotonic()
+                if time.monotonic() - started > self.reply_timeout:
+                    raise PlotterError(f"no answer to: {waiting[0] if waiting else 'the last lines'}")
+                if should_stop and should_stop():
+                    raise Stopped(f"stopped after {sent} lines")
 
         try:
             if ahead:                   # should this computer go silent, the board lifts the pen by itself
@@ -292,7 +304,7 @@ class Link:
                 if should_stop and should_stop():
                     raise Stopped(f"stopped after {sent} lines")
                 if line.startswith("; pause"):
-                    while waiting:
+                    while waiting or asked:
                         answer()
                     if ahead:
                         self.send("M400")
@@ -300,14 +312,14 @@ class Link:
                     continue
                 if line.startswith(";"):
                     continue
-                while len(waiting) >= window:
+                while len(waiting) >= window or asked:
                     answer()
                 put(first + len(waiting), line)
                 waiting.append(line)
                 sent += 1
                 if progress and index % 50 == 0:
                     progress(index, len(commands))
-            while waiting:
+            while waiting or asked:
                 answer()
             if ahead:
                 self.send("M400")

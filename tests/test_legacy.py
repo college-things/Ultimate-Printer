@@ -175,6 +175,38 @@ def test_every_line_arrives_once_and_in_order_over_a_bad_line(seed, monkeypatch)
     assert link.repeats > 5
 
 
+class SlowBoard(BadLine):
+    """A board that takes `slow` seconds over every line, so that a line is sent once more for fear it was lost."""
+
+    def __init__(self, now, slow):
+        super().__init__(0, 0)
+        self.now, self.slow, self.inbox, self.free = now, slow, [], 0.0
+
+    def write(self, data):
+        self.inbox += data.decode().splitlines()
+
+    def readline(self):
+        self.now[0] += 0.1
+        if self.inbox and self.now[0] >= self.free:
+            line, done = self.inbox.pop(0), len(self.done)
+            self._take(line)
+            if len(self.done) > done and ("G1" in line or "M400" in line):      # turning a line down takes no time
+                self.free = self.now[0] + self.slow
+        return super().readline()
+
+
+@pytest.mark.parametrize("slow", [0.2, 1.1, 2.3, 3.7, 6.1])
+@pytest.mark.parametrize("lines", [1, 2, 5, 6, 23])
+def test_slow_moves_are_not_taken_for_lost_lines(slow, lines, monkeypatch):
+    """A line sent again while the board was only busy is turned down, and the last `ok` may come while that is sorted out."""
+    now = [0.0]
+    monkeypatch.setattr(legacy.time, "monotonic", lambda: now[0])
+    board = SlowBoard(now, slow)
+    page = [f"G1 X{x}.00 F900" for x in range(lines)] + ["M400"]
+    legacy.Link(board, pen_up="G1 Z3.00 F300", reply_timeout=60).stream(page)
+    assert [line for line in board.done if line.startswith("G1")] == page[:-1]
+
+
 def test_a_hopeless_line_is_given_up(monkeypatch):
     now = [0.0]
     monkeypatch.setattr(legacy.time, "monotonic", lambda: now.__setitem__(0, now[0] + 0.01) or now[0])
