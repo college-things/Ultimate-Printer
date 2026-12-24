@@ -54,6 +54,7 @@ def board(monkeypatch, tmp_path):
         monkeypatch.setattr(station, "PEN", tmp_path / "pen.json")
         monkeypatch.setattr(station, "UNREADABLE", tmp_path / "unreadable")
         monkeypatch.setattr(station, "eye", lambda: Eye())
+        monkeypatch.setattr(station, "LEFT_LOW", tmp_path / "height-unknown")
         yield port
         server.shutdown()
         server.server_close()
@@ -160,6 +161,22 @@ def test_a_long_pen_goes_on_from_the_height_a_person_vouches_for(board):
     station.resume(25)
     assert station.homed() and moves(board) == ["G28 X", "G28 Y"]       # never Z
     assert board.sent.index("G92 Z25.00 S1") < board.sent.index("G28 X") and "M203 Z10" in board.sent
+
+
+def test_after_a_power_cut_the_height_is_not_taken_on_trust(board, monkeypatch):
+    """The pen stood on the paper when the power went. Taken for parked, it would have been driven 15 mm into the page."""
+    station.Pen(z_offset=6.2, touched_mm=1.0, lift_speed=10).save()
+    board.version = "2.1.0"
+    station.home(pen_out=True)
+    asked = daemon.ask
+    monkeypatch.setattr(daemon, "ask", lambda what, **k: {"job": {"state": "failed"}} if what["do"] == "status" else
+                        {} if what["do"] == "run" else (_ for _ in ()).throw(legacy.PlotterError("Device not configured")))
+    assert station._run(["G1 X1"], "G1 Z25 F600")["state"] == "failed"
+    monkeypatch.setattr(daemon, "ask", asked)
+    with pytest.raises(ValueError, match="height is not known"):
+        station.resume(25)
+    station.home(pen_out=True)
+    station.resume(25)
 
 
 def test_a_faster_lift_is_kept_only_if_no_step_was_lost(board):

@@ -32,6 +32,7 @@ from .registration import Camera, apply_homography
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "out"
+LEFT_LOW = OUT / "height-unknown"       # there while a program runs, and after one that was cut off
 CAMERA = ROOT / "config" / "camera.json"
 PLATE = CAMERA.with_name("plate.jpg")          # the empty plate, with its map beside it: its scratches tell where it is
 SEEN = CAMERA.with_name("plate-seen.jpg")      # the last photo that was matched with it, maybe in another light
@@ -177,6 +178,7 @@ def home(pen_out: bool = False) -> None:
     send("G91", "G1 Z5 F300", "G90", "G28 X", "G28 Y", "G28 Z")
     if not homed():
         raise legacy.PlotterError("homing failed: see the messages on the plotter")
+    LEFT_LOW.unlink(missing_ok=True)
     send(f"M203 Z{Pen.load().lift_speed:g}", f"G1 Z{PARK_Z:.2f} F600", "M400")
 
 
@@ -185,6 +187,9 @@ def resume(z: float = PARK_Z) -> None:
     switches, and Z is where it was. Only when a person has seen that nothing moved the head up or down since."""
     if _version() < (2, 0, 3):
         raise legacy.PlotterError("this needs firmware 2.0.3: flash firmware/")
+    if LEFT_LOW.exists():
+        raise ValueError("the power or the cable went while the pen was writing, so its height is not known: "
+                         "take the pen out and find home, then put it back")
     if z < 20:
         raise ValueError("the pen would be dragged over the page: only a head that was left high up can go on")
     send(f"G92 Z{z:.2f} S1", "G28 X", "G28 Y")
@@ -649,6 +654,8 @@ def _run(lines: list[str], pen_up: str, progress=None, camera: PixelEye | None =
             taps = camera.status().get("stop_pressed")
         except EyeError:
             camera = None
+    OUT.mkdir(exist_ok=True)
+    LEFT_LOW.touch()                                      # should the power go, the pen stays where it is, and nobody knows how high
     daemon.ask({"do": "run", "lines": lines, "pen_up": pen_up})
     while True:
         time.sleep(0.5)
@@ -656,6 +663,8 @@ def _run(lines: list[str], pen_up: str, progress=None, camera: PixelEye | None =
         if progress:
             progress(state)
         if state["state"] != "writing":
+            if state["state"] == "done" or _answers_homed():
+                LEFT_LOW.unlink(missing_ok=True)          # the pen was lifted, and the board knows where it is
             return state
         if taps is not None:
             try:
@@ -664,6 +673,13 @@ def _run(lines: list[str], pen_up: str, progress=None, camera: PixelEye | None =
                     taps = None
             except EyeError:
                 pass                                      # a phone that is asleep must not spoil the page
+
+
+def _answers_homed() -> bool:
+    try:
+        return homed()
+    except (legacy.PlotterError, OSError):
+        return False
 
 
 def moved(before: np.ndarray, after: np.ndarray, camera: Camera) -> float:
