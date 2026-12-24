@@ -44,6 +44,7 @@ class Plotter:
         if what == "run":
             self.link.pen_up = ask["pen_up"]
             self.stop.clear()
+            self.link.repeats = 0
             self.job = {"state": "writing", "percent": 0, "started": time.time()}
             threading.Thread(target=self._run, args=(ask["lines"],), daemon=True).start()
             return {"started": True}
@@ -66,6 +67,7 @@ class Plotter:
             self.job.update(state="stopped")
         except Exception as error:
             self.job.update(state="failed", error=str(error))
+        self.job["repeats"] = self.link.repeats           # lines damaged on the way to the board and sent again
         self.job["seconds"] = round(time.time() - self.job["started"], 1)
 
 

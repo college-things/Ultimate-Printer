@@ -22,6 +22,12 @@ Whatever else holds the serial port must be closed first. After flashing the mac
 115200 baud, one command a line, at most 64 characters. **Every line has exactly one `ok`**, also a line that failed: then
 an `error:` line stands before the `ok`. A move is answered when it is queued (16 blocks), other commands when they are done.
 
+New in 2.1: a line may carry a number and a sum, `N<number> <command>*<sum>`. The sum starts at 0 and takes 31 times itself
+plus the next character, for every character before the star, in 16 bits. A line that is damaged or out of turn is not done,
+and instead of an `ok` it is answered with `resend:<number>`, the number the board waits for. Number 0 is always taken and
+begins the count anew. So a character lost on the way costs a short pause, where it could have been a line across the page.
+`writemachine/legacy.py` sends whole programs like this; single commands go without.
+
 New in 2.0, all answered at once, also while moves are queued:
 
 | Command | Meaning |

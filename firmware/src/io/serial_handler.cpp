@@ -3,6 +3,9 @@
 #include "serial_handler.h"
 
 #include "../globals.h"
+#include <ctype.h>
+#include <stdlib.h>
+#include <string.h>
 
 unsigned long last_serial_time = 0;
 bool stop_requested = false;
@@ -53,6 +56,12 @@ void SerialHandler::processIncomingLine() {
         Serial.println(_serial_line);
     }
 
+    // A star without the N in front is a numbered line that has lost its first character, not a command to be guessed at.
+    if ((_serial_line[0] == 'N' || strchr(_serial_line, '*')) && !unwrap()) {
+        Serial.print(F("resend:"));             // instead of an `ok`: nothing of that line was done
+        Serial.println(_expected);
+        return;
+    }
     ParsedGCodeCommand cmd = gcodeParser.parse(_serial_line);
 
     if (cmd.type == GCODE_UNKNOWN) {
@@ -89,6 +98,24 @@ void SerialHandler::processIncomingLine() {
 
     gcodeBuffer.push(cmd);
     // The main loop answers `ok` once the command is taken: a move when it is queued, anything else when it is done.
+}
+
+// `N<number> <command>*<sum>`: the sum takes 31 times itself and the next character, up to the star, in 16 bits
+// (an xor misses two equal digits lost from one line). A character lost on the way
+// can turn X164.627 into X14.627, which is a line across the page and no error. Number 0 begins the count anew.
+bool SerialHandler::unwrap() {
+    char* star = strrchr(_serial_line, '*');
+    if (_serial_line[0] != 'N' || !star || !isdigit((unsigned char)star[1])) return false;
+    uint16_t sum = 0;
+    for (char* c = _serial_line; c < star; c++) sum = sum * 31 + (uint8_t)*c;
+    char* end;
+    if (strtoul(star + 1, &end, 10) != sum || *end) return false;
+    unsigned long number = strtoul(_serial_line + 1, &end, 10);
+    if (*end != ' ' || (number != 0 && number != _expected)) return false;
+    _expected = number + 1;
+    *star = '\0';
+    memmove(_serial_line, end + 1, strlen(end + 1) + 1);
+    return true;
 }
 
 void SerialHandler::sendOK() {

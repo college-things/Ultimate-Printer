@@ -114,3 +114,69 @@ def test_new_firmware_is_stopped_at_once_and_lifts_the_pen():
         link.stream([f"G1 X{x}.00 Y1.00" for x in range(40)], should_stop=lambda: len(port.sent) >= 12)
     assert port.sent[-3:] == ["M410", "G1 Z3.00 F300", "M810 S0"] and len(port.sent) < 20
     assert port.queue == []
+
+
+class BadLine:
+    """A board with firmware 2.1 behind a line that loses, changes and doubles characters."""
+
+    def __init__(self, seed, odds):
+        import random
+        self.chance, self.odds = random.Random(seed), odds
+        self.rest, self.queue, self.done, self.expected, self.late = b"", [], [], 9, 0
+
+    def write(self, data):
+        for byte in data:
+            hit = self.chance.random() < self.odds and b"N" in data[:1]
+            kind = self.chance.randrange(3) if hit else None
+            self.rest += {None: bytes([byte]), 0: b"", 1: bytes([self.chance.randrange(33, 126)]), 2: bytes([byte, byte])}[kind]
+        while b"\n" in self.rest:
+            line, self.rest = self.rest.split(b"\n", 1)
+            if line:
+                self._take(line.decode())
+
+    def _take(self, line):
+        if line.startswith("N") or "*" in line:
+            body, _, total = line.rpartition("*")
+            check = 0
+            for byte in body.encode():
+                check = (check * 31 + byte) & 0xFFFF
+            number, _, rest = body[1:].partition(" ")
+            if body[:1] != "N" or total != str(check) or not number.isdigit() or int(number) not in (0, self.expected):
+                self.queue.append(f"resend:{self.expected}\n".encode())
+                return
+            self.expected, line = int(number) + 1, rest
+        if line == "M115":
+            self.queue.append(b"FIRMWARE_VERSION:2.1.0\nok\n")
+            return
+        self.done.append(line)
+        self.late += 1                                    # an `ok` may come later than what is said to a line after it
+
+    def readline(self):
+        if self.queue and (not self.late or self.chance.random() < 0.5):
+            first, _, more = self.queue.pop(0).partition(b"\n")
+            if more:
+                self.queue.insert(0, more)
+            return first + b"\n"
+        if self.late:
+            self.late -= 1
+            return b"ok\n"
+        return b""
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_every_line_arrives_once_and_in_order_over_a_bad_line(seed, monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(legacy.time, "monotonic", lambda: now.__setitem__(0, now[0] + 0.01) or now[0])
+    board = BadLine(seed, 0.002)
+    page = [f"G1 X{x * 1.234:.3f} Y60.244 Z5.042 F1020" for x in range(400)]
+    link = legacy.Link(board, pen_up="G1 Z3.00 F300")
+    link.stream(page)
+    assert [line for line in board.done if line.startswith("G1")] == page
+    assert link.repeats > 5
+
+
+def test_a_hopeless_line_is_given_up(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(legacy.time, "monotonic", lambda: now.__setitem__(0, now[0] + 0.01) or now[0])
+    with pytest.raises(legacy.PlotterError, match="cable"):
+        legacy.Link(BadLine(1, 0.5), pen_up="G1 Z3.00 F300").stream(["G1 X1 Y1"] * 50)

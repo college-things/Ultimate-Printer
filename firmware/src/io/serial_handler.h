@@ -47,7 +47,10 @@ private:
     byte _line_idx;                          // Current index in _serial_line
     bool _too_long = false;                  // the rest of this line is let go by, and it is answered once, at its end
 
+    uint32_t _expected = 0;                  // the number the next numbered line must have
+
     void processIncomingLine(); // Parses and queues a complete line
+    bool unwrap();              // takes the number and the sum off a numbered line; false: it was damaged or out of turn
 };
 
 extern SerialHandler serialHandler; // Global instance
