@@ -219,16 +219,26 @@ class Link:
         sent = 0
         first = 0                       # the number of the line that is answered next
         stuck, last = 0, -1             # how often the same line was asked for on end
+        merged = False                  # two lines reached the board as one
         asked = False                   # the board was asked what it waits for; no new line goes out until it has said
 
         def put(number: int, line: str) -> None:
             self.port.write(((number_line(number, line) if numbered else line) + "\n").encode("ascii"))
 
         def heard() -> str:
+            nonlocal merged
             raw = self.port.readline()
             text = raw.decode("ascii", errors="replace").strip() if raw else ""
             if text:
                 self.log.append(text)
+            if numbered and "Incoming line too long" in text:
+                # The end of a line was lost on the way and the next one ran into it. The board did neither, though it says
+                # `ok` to them once; the next line, or the question what it waits for, brings the `resend:`.
+                merged = True
+                return ""
+            if merged and text == "ok":
+                merged = False
+                return ""
             if text.startswith("error:"):
                 raise Stopped("stopped with the plotter's button") if "stopped by button" in text else PlotterError(f"{waiting[0] if waiting else 'nothing'} -> {text}")
             return text

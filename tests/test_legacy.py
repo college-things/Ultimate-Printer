@@ -118,6 +118,7 @@ def test_new_firmware_is_stopped_at_once_and_lifts_the_pen():
 
 class BadLine:
     """A board with firmware 2.1 behind a line that loses, changes and doubles characters."""
+    longest, merged = 64, 0
 
     def __init__(self, seed, odds):
         import random
@@ -135,6 +136,10 @@ class BadLine:
                 self._take(line.decode())
 
     def _take(self, line):
+        if len(line) > self.longest:                      # the end of a line was lost, and the next one ran into it
+            self.queue.append(b"error: 7 - Incoming line too long\nok\n")
+            self.merged += 1
+            return
         if line.startswith("N") or "*" in line:
             body, _, total = line.rpartition("*")
             check = 0
@@ -173,6 +178,27 @@ def test_every_line_arrives_once_and_in_order_over_a_bad_line(seed, monkeypatch)
     link.stream(page)
     assert [line for line in board.done if line.startswith("G1")] == page
     assert link.repeats > 5
+
+
+@pytest.mark.parametrize("seed", range(6))
+@pytest.mark.parametrize("lost", [5, 40, 398, 399])
+def test_two_lines_that_ran_into_one_are_sent_again(seed, lost, monkeypatch):
+    """Seen on 24 December 2026: the page was given up at 3 %."""
+    now = [0.0]
+    monkeypatch.setattr(legacy.time, "monotonic", lambda: now.__setitem__(0, now[0] + 0.01) or now[0])
+    board, written = BadLine(seed, 0), []
+    whole = board.write
+
+    def write(data):
+        written.append(data)
+        whole(data[:-1] if len(written) == lost else data)
+
+    board.write = write
+    page = [f"G1 X{x * 1.234:.3f} Y60.244 Z5.042 F1020" for x in range(400)]
+    link = legacy.Link(board, pen_up="G1 Z3.00 F300")
+    link.stream(page)
+    assert [line for line in board.done if line.startswith("G1")] == page
+    assert board.merged == 1 and link.repeats >= 1
 
 
 class SlowBoard(BadLine):
