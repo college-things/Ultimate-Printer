@@ -121,6 +121,42 @@ def _camera_from(corners: np.ndarray, shape: tuple, plate: Plate) -> tuple[Camer
         float(abs(diagonals[0] - diagonals[1]))
 
 
+def _nearby_pairs(here, here_signs, there, there_signs, pairs: list) -> list:
+    """More and surer pairs once it is known roughly how the phone was turned and shifted: each old place is looked for
+    only close to where it should be now, so scratches that look alike elsewhere no longer spoil the match."""
+    if len(pairs) < 8:
+        return []
+    a, b = there[[p[1] for p in pairs]].astype(np.float32), here[[p[0] for p in pairs]].astype(np.float32)
+    rough, kept = cv2.estimateAffinePartial2D(a, b, ransacReprojThreshold=25, maxIters=20000)
+    if rough is None or kept.sum() < 8:
+        return []
+    to_here = np.vstack([rough, [0, 0, 1]])
+    for reach, off in ((45, 18), (30, 10), (20, 6)):
+        at, cells = apply_homography(to_here, there), {}
+        for i, cell in enumerate(map(tuple, (here // reach).astype(int))):
+            cells.setdefault(cell, []).append(i)
+        found = {}
+        for j, place in enumerate(at):
+            x, y = (place // reach).astype(int)
+            near = [i for dx in (-1, 0, 1) for dy in (-1, 0, 1) for i in cells.get((x + dx, y + dy), ())]
+            near = [i for i in near if np.hypot(*(here[i] - place)) < reach]
+            if len(near) < 2:
+                continue
+            unlike = np.linalg.norm(here_signs[near] - there_signs[j], axis=1)
+            first, second = np.argpartition(unlike, 1)[:2]
+            if unlike[first] < 0.9 * unlike[second] and unlike[first] < found.get(near[first], (np.inf,))[0]:
+                found[near[first]] = float(unlike[first]), j
+        pairs = [(i, j) for i, (_, j) in found.items()]
+        if len(pairs) < 30:
+            return []
+        to_here, kept = cv2.findHomography(there[[p[1] for p in pairs]], here[[p[0] for p in pairs]], cv2.RANSAC, off,
+                                           maxIters=20000, confidence=0.999)
+        if to_here is None:
+            return []
+        pairs = [p for p, k in zip(pairs, kept.ravel()) if k]
+    return pairs
+
+
 def calibrate_from_known(photo: np.ndarray, known: np.ndarray, known_camera: Camera, plate: Plate = Plate(),
                          small: int = 2000) -> tuple[Camera, float]:
     """The camera's map while something lies on the plate, by the scratches and stains that still show around it. `known`
@@ -148,11 +184,12 @@ def calibrate_from_known(photo: np.ndarray, known: np.ndarray, known_camera: Cam
         if first.distance < 0.85 * second.distance and apart < 0.04 * max(photo.shape[:2]):
             if first.trainIdx not in nearest or first.distance < nearest[first.trainIdx].distance:
                 nearest[first.trainIdx] = first
-    pairs = list(nearest.values())
+    pairs = [(p.queryIdx, p.trainIdx) for p in nearest.values()]
+    pairs = _nearby_pairs(here, here_signs, there, there_signs, pairs) or pairs
     if len(pairs) < 30:
         raise ValueError("too little of the bed plate can be seen: take everything off it and calibrate again")
-    a = here[[p.queryIdx for p in pairs]]
-    b = known_camera.machine(there[[p.trainIdx for p in pairs]])
+    a = here[[p[0] for p in pairs]]
+    b = known_camera.machine(there[[p[1] for p in pairs]])
     to_bed, good = cv2.findHomography(a, b, cv2.RANSAC, 0.5, maxIters=20000, confidence=0.999)
     good = good.ravel().astype(bool) if to_bed is not None else np.zeros(len(a), bool)
     spread = np.ptp(b[good], axis=0) if good.any() else np.zeros(2)

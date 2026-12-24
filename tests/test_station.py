@@ -207,11 +207,11 @@ def test_words_nobody_read_back_are_planned_again(board, tmp_path, monkeypatch, 
         asked.append(ask[0])
         (tmp_path / "page.json").write_text(json.dumps({"height_mm": 5, "corners_mm": []}))
         (tmp_path / "job.gcode").write_text(PAGE)
-        (tmp_path / "report.json").write_text(json.dumps({"words": 40, "words_read": 30 if ready and "warm-up" in asked else 0}))
+        (tmp_path / "report.json").write_text(json.dumps({"words": 40, "words_read": 30 if ready and "--patience" in ask else 0}))
 
     monkeypatch.setattr(station, "_inkplot", inkplot)
     report = station.prepare(tmp_path / "t.txt", tmp_path, photo_path=tmp_path / "bed.jpg")
-    assert asked == ["page", "plan", "warm-up", "plan"]
+    assert asked == ["page", "plan", "plan"]
     assert report.get("unchecked", False) is not ready
 
 

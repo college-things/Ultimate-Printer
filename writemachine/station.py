@@ -564,8 +564,8 @@ def _plan(command: str, folder: Path, photo_path: Path | None, height: float | N
         # The Mac prepares its text recognition anew for a new build or after an update, for minutes. Until then Inkwell
         # plans without reading its words back, and more of them come out hard to read: paper is worth the wait.
         try:
-            _inkplot("warm-up", patience=WARMING)
-            _inkplot(*whole)
+            # Not in two goes: with a full disk the Mac cannot keep what it prepared, and the next program begins anew.
+            _inkplot(*whole, "--patience", str(int(WARMING * 2 / 3)), patience=WARMING)
             report = json.loads((folder / "report.json").read_text())
         except (ValueError, subprocess.TimeoutExpired):
             pass

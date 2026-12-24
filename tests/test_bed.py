@@ -26,12 +26,13 @@ def test_the_camera_is_calibrated_by_scratches_while_a_notebook_covers_the_plate
         cv2.line(page, (k, 520), (k, 1300), (220, 170, 150), 1)
     for k in range(520, 1300, 20):
         cv2.line(page, (310, k), (930, k), (220, 170, 150), 1)
-    knock = np.array([[0.9995, 0.012, 9.0], [-0.012, 0.9995, -14.0], [0, 0, 1]])
-    photo = cv2.convertScaleAbs(cv2.warpPerspective(page, knock, (1200, 1600), borderValue=(90, 90, 90)), alpha=0.7, beta=5)
+    for knock in ([[0.9995, 0.012, 9.0], [-0.012, 0.9995, -14.0], [0, 0, 1]], [[0.995, 0.02, 24.0], [-0.02, 0.995, 34.0], [0, 0, 1]]):
+        knock = np.array(knock)
+        photo = cv2.convertScaleAbs(cv2.warpPerspective(page, knock, (1200, 1600), borderValue=(90, 90, 90)), alpha=0.7, beta=5)
 
-    camera, miss = bed.calibrate_from_known(photo, empty, known)
-    pixels = apply_homography(knock, apply_homography(np.linalg.inv(known.to_bed), plate.corners()))
-    assert miss < 0.4 and np.linalg.norm(camera.machine(pixels) - plate.corners(), axis=1).max() < 0.4
+        camera, miss = bed.calibrate_from_known(photo, empty, known)
+        pixels = apply_homography(knock, apply_homography(np.linalg.inv(known.to_bed), plate.corners()))
+        assert miss < 0.4 and np.linalg.norm(camera.machine(pixels) - plate.corners(), axis=1).max() < 0.4
 
     with pytest.raises(ValueError, match="too little"):
         bed.calibrate_from_known(np.full_like(empty, 128), empty, known)
