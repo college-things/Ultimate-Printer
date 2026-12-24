@@ -34,6 +34,10 @@ BELOW = 4.0                     # how much lower than the photo says the last ro
 INK = 8.0                       # grey levels a mark must be darker than the paper around it; where nothing was written it stays under 4
 NEAR = 3.0                      # mm above the paper, as far as the last page tells, at which the search begins
 BIAS = station.OUT / "photo-bias.json"   # how much higher than the photo says the paper was, on the last page
+FLAT = 3.0                      # mm: a notebook this high lies flat enough to write on with the usual press
+WHOLE = 110.0                   # mm of text down the page, from which its place is believed in full
+SOFT = 0.5                      # mm deeper for every mm above that: what three pages' darkness asked for
+DEEPEST = 3.6                   # mm: the holder's springs give 4
 SLIP = 2.4                      # mm the pen may have slipped in its holder since it was calibrated
 REACH = 80.0                    # mm over which the surface may bend
 
@@ -169,8 +173,11 @@ def settle(folder: Path, after: np.ndarray) -> tuple[float, float] | None:
     slip = float(STEPS[column]), float(STEPS[row])
     if all_.max() - np.median(all_) < INK / 2 or 0 in (row, column) or len(STEPS) - 1 in (row, column):
         return None
+    # The paper gives way a little differently from place to place: three short texts on one sheet stood 1.3 mm apart at most.
+    # A few lines therefore tell less about the pen than a full page.
+    share = float(np.clip(np.ptp(np.vstack([s.seen for s in places])[:, 1]) / WHOLE, 0.3, 1.0))
     if np.hypot(*slip) > 0.3:
-        station.Pen(**{**vars(pen), "dx": round(pen.dx + slip[0], 2), "dy": round(pen.dy + slip[1], 2)}).save()
+        station.Pen(**{**vars(pen), "dx": round(pen.dx + share * slip[0], 2), "dy": round(pen.dy + share * slip[1], 2)}).save()
     return slip
 
 
@@ -260,6 +267,12 @@ def feel(folder: Path, told=None) -> list[tuple[float, float, float]]:
     return touches
 
 
+def _deeper(height: float, pen: station.Pen) -> float:
+    """How much further the pen goes down where the paper stands this high. High paper is an arch with air under it: it
+    gives way under the pen, and the writing on it was half as dark as where the notebook lies flat."""
+    return min(SOFT * max(0.0, height - FLAT), max(0.0, DEEPEST - pen.press_mm))
+
+
 def bend(folder: Path, old: Surface, new: Surface, pen: station.Pen, camera: Camera) -> None:
     """The same writing on another surface: every point stays where the camera sees it, and the pen keeps its distance."""
     path, out = folder / "job.gcode", []
@@ -281,7 +294,9 @@ def bend(folder: Path, old: Surface, new: Surface, pen: station.Pen, camera: Cam
             height = float(old(seen)[0])
         now = float(new(seen)[0])
         to = station._to_machine(under(seen, now, camera), pen)[0]
-        out.append(f"{line[:2]} X{to[0]:.3f} Y{to[1]:.3f} Z{max(0.0, z + now - height):.3f}" + (f" {feed[0]}" if feed else ""))
+        pressed = min(1.0, max(0.0, pen.touch(height) - z) / pen.press_mm)
+        z_now = z + now - height - pressed * _deeper(now, pen)
+        out.append(f"{line[:2]} X{to[0]:.3f} Y{to[1]:.3f} Z{max(0.0, z_now):.3f}" + (f" {feed[0]}" if feed else ""))
     flat = folder / "job-as-planned.gcode"
     shutil.copy(path, flat)
     path.write_text("\n".join(out) + "\n")

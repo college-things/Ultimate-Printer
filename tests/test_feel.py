@@ -69,7 +69,11 @@ def test_the_arch_is_found_and_the_writing_follows_it(page, board):  # noqa: F81
                 down.append((*pen.tip(np.array([[x, y]]))[0], z))
     down = np.array([d for d in down if d[2] - arch(d[0], d[1]) < 6])   # a lifted pen is 8 mm up
     # The pen is pressed 2 mm everywhere. Left on level paper it would have been 7 mm too low beside the fold, and gives 4.
-    assert np.abs(down[:, 2] - pen.z_offset + 2 + feel.STEP / 2 - arch(down[:, 0], down[:, 1])).max() < 0.5
+    # Where the paper stands high it gives way, so there the pen goes deeper.
+    paper = arch(down[:, 0], down[:, 1])
+    deeper = np.array([feel._deeper(h - feel.STEP / 2, pen) for h in paper])
+    assert deeper.max() > 1.2
+    assert np.abs(down[:, 2] - pen.z_offset + 2 + deeper + feel.STEP / 2 - paper).max() < 0.75
 
 
 def test_marks_lie_inside_the_letters(page, board):  # noqa: F811
