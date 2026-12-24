@@ -49,6 +49,8 @@ DIM = 100                       # a photo darker than this, in the middle of its
 POOR = 60_000                   # ms x ISO of a photo from which the phone's lamp helps; a lit room takes 2000, a dark one 300000
 MIDDLE = np.array([130.0, 110.0])       # where on the bed the skew does nothing; Inkwell counts from the same place
 GIVES = 4.0                     # mm the holder can be pushed up before it stands firm
+THICK = 2.0                     # mm; an open notebook higher than this does not lie flat: its pages arch beside the fold
+ARCH = 2.0                      # how much higher the pen is lifted over such pages
 SAME_PAPER = 1.0                # a height from the photo this near the touched one is the same notebook, some pages on
 
 
@@ -489,13 +491,16 @@ def _inkplot(*arguments: str, patience: float = 180) -> None:
         raise ValueError((said.stderr or said.stdout).strip().splitlines()[-1] if (said.stderr or said.stdout).strip() else "Inkwell failed")
 
 
-def _settings(folder: Path, touched: bool = False) -> Path:
+def _settings(folder: Path, touched: bool = False, height: float = 0) -> Path:
     """What Inkwell has to know about the pen and the machine. A height read from the photo may be a millimetre out, too
     much for short lifts, and for the ends of strokes, which a hand presses by only 0.2 mm; so both are used only on paper
-    whose height was found by touch."""
+    whose height was found by touch. Over a thick notebook every lift is a high one: touched at its edges, a page arched
+    more than the pen rose, and thin lines joined the letters."""
     pen, machine, path = Pen.load(), plotter(), folder / "settings.json"
-    path.write_text(json.dumps({"pen_offset_x": pen.dx, "pen_offset_y": pen.dy, "skew": pen.skew, "z_offset": pen.z_offset, "pen_up_mm": pen.lift_mm,
-                                "pen_hop_mm": min(pen.hop_mm, pen.lift_mm) if touched else pen.lift_mm,
+    thick = height > THICK
+    lift = pen.lift_mm + (ARCH if thick else 0)
+    path.write_text(json.dumps({"pen_offset_x": pen.dx, "pen_offset_y": pen.dy, "skew": pen.skew, "z_offset": pen.z_offset, "pen_up_mm": lift,
+                                "pen_hop_mm": min(pen.hop_mm, lift) if touched and not thick else lift,
                                 "lift_speed": pen.lift_speed, "realism": pen.realism if touched else 0,
                                 "pen_down_mm": -pen.press_mm, "travel_feed": machine.travel_feed, "reach": reach(pen)}, indent=2))
     return path
@@ -556,7 +561,7 @@ def _plan(command: str, folder: Path, photo_path: Path | None, height: float | N
         heights = ["--height", str(height)]
         for x, y, mm in level(page["corners_mm"], touches or [(0, 0, height)]):
             heights += ["--touch", f"{x:.2f},{y:.2f},{mm:.2f}"]
-    whole = [command, "--photo", str(photo_path), "--upright", "--camera", str(CAMERA), "--settings", str(_settings(folder, height is not None)),
+    whole = [command, "--photo", str(photo_path), "--upright", "--camera", str(CAMERA), "--settings", str(_settings(folder, height is not None, page["height_mm"] if height is None else height)),
              "--out", str(folder), *ask, *heights]
     _inkplot(*whole)
     report = json.loads((folder / "report.json").read_text())

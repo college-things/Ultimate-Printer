@@ -223,6 +223,12 @@ def test_short_lifts_and_light_strokes_are_only_for_paper_that_was_touched(tmp_p
     assert touched["pen_down_mm"] < 0 < touched["pen_hop_mm"] < touched["pen_up_mm"]
 
 
+def test_over_a_thick_notebook_the_pen_is_lifted_high_even_when_it_was_touched(tmp_path):
+    thin = json.loads(station._settings(tmp_path, touched=True, height=1).read_text())
+    thick = json.loads(station._settings(tmp_path, touched=True, height=3.3).read_text())
+    assert thick["pen_hop_mm"] == thick["pen_up_mm"] == thin["pen_up_mm"] + station.ARCH
+
+
 def test_a_tap_on_the_phone_stops_the_pen(board, tmp_path, monkeypatch):
     station.home()
     program = tmp_path / "page.gcode"
