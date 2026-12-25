@@ -230,7 +230,8 @@ def test_the_sheets_of_a_paper_follow_one_another(table, board, monkeypatch):
 
     def document(path, folder, sheet, **more):
         sheets.append((sheet, more.get("felt")))
-        return {"minutes": 1}
+        assert sheet == 2 or more["after"] == {"minutes": 1, "words_through": 2}
+        return {"minutes": 1, "words_through": sheet}
 
     monkeypatch.setattr(station, "prepare_document", document)
     monkeypatch.setattr(pages.feel, "feel", lambda folder, told: told(0, 9, 0, 7))

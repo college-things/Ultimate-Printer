@@ -643,7 +643,7 @@ def _plan(command: str, folder: Path, photo_path: Path | None, height: float | N
              "--out", str(folder), *ask, *heights]
     _inkplot(*whole)
     report = json.loads((folder / "report.json").read_text())
-    if _unread(report) and not (UNREADABLE.exists() and time.time() - UNREADABLE.stat().st_mtime < GIVEN_UP):
+    if "--no-check" not in ask and _unread(report) and not (UNREADABLE.exists() and time.time() - UNREADABLE.stat().st_mtime < GIVEN_UP):
         # The Mac prepares its text recognition anew for a new build or after an update, for minutes. Until then Inkwell
         # plans without reading its words back, and more of them come out hard to read: paper is worth the wait.
         try:
@@ -679,10 +679,21 @@ def prepare(text_path: Path, folder: Path, hand: str = "", size: float = 1.0, ro
 
 
 def prepare_document(path: Path, folder: Path, sheet: int = 1, height: float | None = None, photo_path: Path | None = None,
-                     touches: list | None = None, felt: bool = False) -> dict:
+                     touches: list | None = None, felt: bool = False, after: dict | None = None) -> dict:
     """MOVES unless a photo is given. One sheet of a paper made in Zoshyt, Inkwell's page editor, to checked G-code: every
-    text, formula and drawing at the squares where it stands there."""
-    return _plan("plan", folder, photo_path, height, touches, "--document", str(path), "--sheet", str(sheet), felt=felt)
+    text, formula and drawing at the squares where it stands there.
+
+    `after` is the report of the sheet before it. Which drawings of the words are taken, and so where the lines break, hangs
+    on whether the words could be read back. That may change between two pages, and a line would be lost or written twice."""
+    ask, read = ["--document", str(path), "--sheet", str(sheet)], not (after or {}).get("unchecked")
+    for more in [] if read else ["--no-check"], ["--no-check"]:
+        report = _plan("plan", folder, photo_path, height, touches, *ask, *more, felt=felt)
+        ends, begins = (after or {}).get("words_through"), report.get("words_before")
+        if ends is None or begins is None or ends == begins:
+            return report
+        if more:
+            break
+    raise ValueError("on this page the text would not go on where the last one ended: put in paper like the last")
 
 
 def copy(original: Path, folder: Path, part: str = "", at: str = "", seed: int = 1, height: float | None = None,

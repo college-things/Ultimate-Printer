@@ -522,3 +522,20 @@ def test_the_pen_crosses_the_straps_high_up():
     pen = station.Pen(dx=-11, dy=20)
     first = [l for l in station._over_the_straps(station.test_program(2.0, 100, 100, pen)) if l != "G90"]
     assert first[0] == f"G1 Z{station.PARK_Z:.2f} F600" and first[1].startswith("G0 X")
+
+
+def test_a_sheet_begins_where_the_one_before_it_ended(monkeypatch, tmp_path):
+    asked = []
+
+    def plan(command, folder, photo, height, touches, *ask, felt=False):
+        asked.append("--no-check" in ask)
+        return {"words_before": 40 if asked[-1] else 43}
+
+    monkeypatch.setattr(station, "_plan", plan)
+    page = lambda after: station.prepare_document(tmp_path / "d.json", tmp_path, 2, photo_path=tmp_path / "bed.jpg", after=after)
+    assert page(None)["words_before"] == 43 and asked == [False]
+    assert page({"words_through": 43})["words_before"] == 43 and asked == [False, False]
+    assert page({"words_through": 40})["words_before"] == 40 and asked[2:] == [False, True]    # the words can be read again now
+    assert page({"words_through": 40, "unchecked": True})["words_before"] == 40 and asked[4:] == [True]
+    with pytest.raises(ValueError, match="paper like the last"):
+        page({"words_through": 12})

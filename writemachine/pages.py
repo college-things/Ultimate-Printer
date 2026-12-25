@@ -154,11 +154,12 @@ class Pages:
             station.show("M70 S2", "M300 K2")
             path = self.folder / "bed.jpg"
             cv2.imwrite(str(path), photo, [cv2.IMWRITE_JPEG_QUALITY, 95])
+            station.follow_phone(photo)                   # whoever changes the page may have touched it
             text = self.folder / "text.txt"
             text.write_text("" if self.document else self.rest)
             try:
                 if self.document:
-                    report = station.prepare_document(self.document, self.folder, self.sheet + 1, photo_path=path, **self.plan)
+                    report = station.prepare_document(self.document, self.folder, self.sheet + 1, photo_path=path, after=self.report, **self.plan)
                 else:
                     report = station.prepare(text, self.folder, photo_path=path, **self.plan)
             except (ValueError, RuntimeError) as error:
