@@ -132,6 +132,11 @@ def serve(port, path: Path = SOCKET) -> socketserver.ThreadingUnixStreamServer:
         def handle(self):
             try:
                 reply = plotter.handle(json.loads(self.rfile.readline()))
+            except OSError as error:
+                # The cable was pulled. The port is dead even when it is back in, and whoever connects next needs a new one.
+                path.unlink(missing_ok=True)
+                threading.Thread(target=server.shutdown, daemon=True).start()
+                reply = {"error": f"the plotter's cable was unplugged: connect again ({error})"}
             except Exception as error:
                 reply = {"error": str(error)}
             self.wfile.write((json.dumps(reply) + "\n").encode())

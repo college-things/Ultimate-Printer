@@ -539,3 +539,16 @@ def test_a_sheet_begins_where_the_one_before_it_ended(monkeypatch, tmp_path):
     assert page({"words_through": 40, "unchecked": True})["words_before"] == 40 and asked[4:] == [True]
     with pytest.raises(ValueError, match="paper like the last"):
         page({"words_through": 12})
+
+
+def test_a_pulled_cable_ends_the_daemon_so_that_a_new_one_can_start(board, monkeypatch):
+    def write(data):
+        raise OSError(6, "Device not configured")
+
+    assert daemon.ask({"do": "status"})
+    monkeypatch.setattr(board, "write", write)
+    with pytest.raises(legacy.PlotterError, match="unplugged"):
+        station.send("M503")
+    assert not daemon.SOCKET.exists()
+    with pytest.raises(legacy.PlotterError, match="not running"):
+        daemon.ask({"do": "status"})
