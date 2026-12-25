@@ -28,11 +28,13 @@ import numpy as np
 
 from . import bed, daemon, legacy
 from .eyes import EyeError, PixelEye
-from .height import lower_to_known
+from .height import lower_over_a_slip, lower_to_known, shifts
 from .registration import Camera, apply_homography
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "out"
+VIEW = OUT / "camera-view.jpg"     # what the camera saw when its map was made
+SLIPPED = 2.0                     # pixels: less is not worth another map
 PARKED = OUT / "parked.jpg"
 CLEAR = 15.0                    # mm up from the paper: enough for a pen to pass over everything
 LEFT_LOW = OUT / "height-unknown"       # there while a program runs, and after one that was cut off
@@ -227,7 +229,13 @@ def _height_by_photo() -> None:
 
     at = CLEAR
     try:
-        lower_to_known(known, lambda: glance(OUT / "height.jpg"), down)
+        look = lambda: glance(OUT / "height.jpg")
+        try:
+            shifts(known, look())
+        except ValueError:
+            lower_over_a_slip(known, Camera.load(CAMERA), look, down)
+        else:
+            lower_to_known(known, look, down)
     except (ValueError, EyeError) as error:
         down(at - CLEAR)                                 # back up to where the next try begins
         raise ValueError(f"{unknown} ({error})") from error
@@ -380,6 +388,22 @@ def release() -> None:
         send("M71", "M108")                               # it opens only for a computer that has read of the stop
 
 
+def follow_phone(photo: np.ndarray) -> float:
+    """Corrects the camera's map if the phone has slipped since it was made, by the plate's own marks around the notebook.
+    `photo` is of the parked bed. Returns by how many pixels it slipped; 0 if it did not, or if that cannot be told."""
+    if not (VIEW.exists() and CAMERA.exists()):
+        return 0.0
+    try:
+        camera, went = bed.follow(cv2.imread(str(VIEW)), photo, Camera.load(CAMERA))
+    except ValueError:
+        return 0.0
+    if went < SLIPPED:
+        return 0.0
+    camera.save(CAMERA)
+    cv2.imwrite(str(VIEW), photo, [cv2.IMWRITE_JPEG_QUALITY, 95])
+    return went
+
+
 def calibrate() -> dict:
     """MOVES. The camera's map: by the scratches on the plate, also with a notebook on it, if they are known from an
     earlier photo of the empty plate; else from its edges, and then this photo is the one to know them by."""
@@ -408,6 +432,7 @@ def calibrate() -> dict:
         shutil.copy(OUT / "now.jpg", keep)
         camera.save(keep.with_suffix(".json"))
     camera.save(CAMERA)
+    shutil.copy(OUT / "now.jpg", VIEW)
     return {"plate_off_square_mm": round(off, 2), "lens_height_mm": round(camera.height_mm), "by": by}
 
 
@@ -575,7 +600,7 @@ def find_page(folder: Path, photo_path: Path | None = None) -> dict:
     folder.mkdir(parents=True, exist_ok=True)
     if photo_path is None:
         photo_path = folder / "bed.jpg"
-        photograph(photo_path)
+        follow_phone(photograph(photo_path))
     return _page(folder, photo_path)[0]
 
 
@@ -595,7 +620,7 @@ def _plan(command: str, folder: Path, photo_path: Path | None, height: float | N
     folder.mkdir(parents=True, exist_ok=True)
     if photo_path is None:
         photo_path = folder / "bed.jpg"
-        photograph(photo_path)
+        follow_phone(photograph(photo_path))
     page, photo_path = _page(folder, photo_path)
     known = Pen.load().touched_mm
     if touches:

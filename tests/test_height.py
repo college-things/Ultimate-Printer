@@ -3,7 +3,8 @@ import cv2
 import numpy as np
 import pytest
 
-from writemachine import height
+from writemachine import bed, height
+from writemachine.registration import Camera
 
 W, H, CAMERA = 1512, 2016, 400.0
 
@@ -50,3 +51,46 @@ def test_a_head_that_does_not_go_down_or_stands_aside_is_given_up():
     with pytest.raises(ValueError, match="height"):
         height.lower_to_known(photo(0), lambda: photo(at[0], aside=10), lambda mm: (went.append(mm), at.__setitem__(0, at[0] - mm)))
     assert sum(went) <= height.MOST
+
+
+LENS = np.array([0.36 * W, 0.42 * H])
+
+
+def slipped(mm, slip=(0.0, 0.0), more=(0.0, 0.0)):
+    """The same head after the phone went aside: the plate moved in the photo by `slip` pixels, the head by `more` besides."""
+    rise = CAMERA - height.HEAD
+    zoom = rise / (rise - mm)
+    aside = np.array(slip) + more + LENS * (1 - zoom)
+    head = cv2.warpAffine(HEAD, np.float32([[zoom, 0, aside[0]], [0, zoom, aside[1]]]), (W, H))
+    out = cv2.warpAffine(BED, np.float32([[1, 0, slip[0]], [0, 1, slip[1]]]), (W, H))
+    out[:int(0.45 * H), int(0.62 * W):] = head[:int(0.45 * H), int(0.62 * W):]
+    return cv2.cvtColor(out, cv2.COLOR_GRAY2BGR)
+
+
+def lens():
+    to_bed = np.diag([0.2, 0.2, 1.0])
+    return Camera(to_bed, CAMERA, tuple(LENS * 0.2))
+
+
+@pytest.mark.parametrize("off", [-3.0, 0.0, 2.0, 6.0])
+def test_the_height_is_told_though_the_phone_has_slipped(off):
+    at = [off]
+    look = lambda: slipped(at[0], (6.0, 4.0), (3.0, -2.0))
+    with pytest.raises(ValueError, match="phone or the bed"):
+        height.shifts(slipped(0), look())
+    moved = height.lower_over_a_slip(slipped(0), lens(), look, lambda mm: at.__setitem__(0, at[0] - mm))
+    assert abs(at[0]) < 0.5 and moved == pytest.approx(off - at[0])
+
+
+def test_a_bed_that_is_another_one_gives_no_height():
+    went = []
+    with pytest.raises(ValueError, match="phone or the bed"):
+        height.lower_over_a_slip(slipped(0), lens(), lambda: cv2.cvtColor(_grain(7, 5), cv2.COLOR_GRAY2BGR), went.append)
+    assert went == []
+
+
+def test_the_map_of_the_bed_follows_the_phone():
+    camera, went = bed.follow(slipped(0), slipped(0, (6.0, 4.0)), lens())
+    spot = np.array([[300.0, 900.0], [1200.0, 1700.0]])
+    assert np.abs(camera.machine(spot + [6.0, 4.0]) - lens().machine(spot)).max() < 0.05
+    assert went == pytest.approx(np.hypot(6, 4), abs=0.3)

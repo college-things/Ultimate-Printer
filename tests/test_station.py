@@ -196,6 +196,8 @@ def test_after_a_power_cut_the_height_is_read_from_a_photo(board, monkeypatch, h
         down(higher)
 
     monkeypatch.setattr(station, "lower_to_known", lower)
+    monkeypatch.setattr(station, "shifts", lambda known, now: None)
+    monkeypatch.setattr(station, "glance", lambda path: None)
     if higher is None:
         for _ in range(2):
             with pytest.raises(ValueError, match="height is not known.*no head"):

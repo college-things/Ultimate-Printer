@@ -17,7 +17,7 @@ It joins three projects: the plotter and its firmware from [Pen-Plotter](https:/
 | iPad app (`apps/eye-ios`) | Works: a full photo in about a second, a side view of the machine. |
 | Mac window (`apps/mac`) | Leads through the first page and through many: progress, a 3D animation of turning the page, a voice (Russian, Ukrainian, English), what the camera sees, countdown. Every screen was checked against a stand-in for the engine (`tests/fake_engine.py`). It has not driven the real machine yet. Run `xcodegen generate` before building. |
 | Engine (`writemachine/station.py`) | Tested against a stand-in for the board, and with Inkwell on a real photo. |
-| Inkwell's G-code for the page on the bed | Works on photos from the phone: finds the page, its height (to about 1 mm) and its free rows, and writes a checked program in about 3 s. Squared paper only. |
+| Inkwell's G-code for the page on the bed | Works on photos from the phone: finds the page, its height (to about 1 mm) and its free rows, and writes a checked program in about 3 s. Squared paper, or ruled every 7, 8 or 8.7 mm: there every line of writing stands on a printed one, and a page made for squares is laid out anew. |
 | Head with a floating pen (`cad/float_holder.py`) | Rebuilt on the old head's own base and switch arm, printed and fitted. A gel pen writes a full page, dark and in its place; a hard pencil comes out faint. |
 | Notebook straps (`cad/parts.py`) | The first pair was too short. Four lengths now, for notebooks of 22, 40, 60 and 90 sheets, told apart by 1 to 4 notches on the tab; `cad/strap_plates.py` lays them out for the printer. To be printed. |
 | Writing | Two pages of a squared notebook written with a gel pen: text, formulas, drawings, a graph. The second took 11 minutes, no line of G-code had to be repeated and no stroke was dragged between the letters. |
@@ -37,7 +37,7 @@ Paper bulges by millimetres, and the camera alone knows its height to about one.
 
 ## Write a page from the terminal
 
-Once, and again whenever the phone or the pencil has moved:
+Once, and again whenever the pencil has moved. A phone that slipped by a millimetre or two is noticed on the next photo, and the map of the bed is put right by the scratches of the plate around the notebook; if it was taken off, calibrate again:
 
 ```sh
 .venv/bin/wm connect                    # opens the port once and keeps it: opening it restarts the board

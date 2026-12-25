@@ -242,6 +242,8 @@ class Engine:
         self.sheets = {"document": path, "sheet": sheet, "sheets": max(sheet, int(ask.get("sheets", sheet)))}
         touches = [tuple(float(v) for v in touch) for touch in ask.get("touches") or []]
         self._planned(station.prepare_document(path, self.folder, sheet, height=ask.get("height"), touches=touches or None, felt=felt))
+        # Lines are fewer than squares, so on ruled paper the same document may take more pages than its editor shows.
+        self.sheets["sheets"] = max(sheet, int(self.report.get("sheets") or self.sheets["sheets"]))
 
     def _copy(self, ask) -> None:
         """A photo of a written squared page, to be written again square for square."""

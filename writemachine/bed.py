@@ -200,6 +200,53 @@ def calibrate_from_known(photo: np.ndarray, known: np.ndarray, known_camera: Cam
     return _camera_from(corners, photo.shape, plate)[0], miss
 
 
+def shift_of_plate(known: np.ndarray, now: np.ndarray, most: float = 0.011) -> np.ndarray:
+    """How a photo of the plate lies over an earlier one, as a homography from its pixels, though a notebook covers most of it
+    and the phone has slipped a little: by up to `most` of the photo's height. The bed must stand where it stood."""
+    known, now = (cv2.cvtColor(p, cv2.COLOR_BGR2GRAY) if p.ndim == 3 else p for p in (known, now))
+    if known.shape != now.shape:
+        raise ValueError("the photos are not of one size")
+    h, w = known.shape
+    half, far, step = round(0.0174 * h), round(most * h), round(0.015 * h)
+    here, there = [], []
+    for y in range(int(0.24 * h), h - half - far, step):
+        for x in range(int(0.08 * w) + half, w - half - far, step):
+            # Around the notebook; what does not look the same in both, a match elsewhere among them, is left out below.
+            if 0.22 * w < x < 0.83 * w and not 0.845 * h < y < 0.905 * h:
+                continue
+            piece = known[y - half:y + half, x - half:x + half]
+            if y - half - far < 0 or x - half - far < 0 or piece.std() < 6:
+                continue
+            likeness = cv2.matchTemplate(now[y - half - far:y + half + far, x - half - far:x + half + far], piece, cv2.TM_CCOEFF_NORMED)
+            _, best, _, (i, j) = cv2.minMaxLoc(likeness)
+            if best < 0.93 or not (0 < i < 2 * far and 0 < j < 2 * far):
+                continue
+            fine = lambda low, top, high: (low - high) / (2 * (low - 2 * top + high) - 1e-9)
+            here.append((x, y))
+            there.append((x + i - far + fine(*(float(v) for v in likeness[j, i - 1:i + 2])), y + j - far + fine(*(float(v) for v in likeness[j - 1:j + 2, i]))))
+    here, there = np.float64(here).reshape(-1, 2), np.float64(there).reshape(-1, 2)
+    unknown = "the phone or the bed is not where it was"
+    if len(here) < 30:
+        raise ValueError(unknown)
+    shift, good = cv2.findHomography(here, there, cv2.RANSAC, 1.5 * h / 4032)
+    good = np.zeros(len(here), bool) if good is None else good.ravel() > 0
+    if good.sum() < 30 or good.mean() < 0.6 or np.ptp(here[good, 0]) < 0.6 * w or np.ptp(here[good, 1]) < 0.35 * h:
+        raise ValueError(unknown)
+    return shift
+
+
+def follow(known: np.ndarray, now: np.ndarray, camera: Camera) -> tuple[Camera, float]:
+    """The camera's map after the phone has slipped, from a photo of the time when `camera` was right; and by how many
+    pixels the plate moved in the photo. The lens itself went aside by a millimetre or two, which paper a few millimetres
+    above the plate does not show."""
+    shift = shift_of_plate(known, now)
+    h, w = known.shape[:2]
+    places = np.float64([[[0.1 * w, 0.25 * h], [0.9 * w, 0.25 * h], [0.9 * w, 0.88 * h], [0.1 * w, 0.88 * h]]])
+    went = float(np.linalg.norm(cv2.perspectiveTransform(places, shift) - places, axis=2).max())
+    to_bed = camera.to_bed @ np.linalg.inv(shift)
+    return Camera(to_bed / to_bed[2, 2], camera.height_mm, camera.centre, camera.bed_y_at_photo), went
+
+
 def find_paper(photo: np.ndarray, camera: Camera, plate: Plate = Plate(), small: int = 1400) -> np.ndarray | None:
     """Corners of a sheet on the plate, in machine mm: top left of the page as read from the front, then clockwise.
     None when the plate looks empty. White paper is evenly bright once its printed lines are closed over; the plate

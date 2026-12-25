@@ -12,14 +12,19 @@ from typing import Callable
 import cv2
 import numpy as np
 
+from .bed import shift_of_plate
+from .registration import Camera, apply_homography
+
 # Parts of the parked head in the upright photo: x, y, width, height as shares of its size. No pen in them, nor its shadow.
 PARTS = {"holder": (0.784, 0.238, 0.168, 0.109), "screw": (0.946, 0.330, 0.038, 0.064), "rail": (0.873, 0.074, 0.106, 0.139)}
 PLATE = (0.083, 0.856, 0.089, 0.062)            # its near corner: the same at every height, unless the phone has moved
+ASIDE = 8.0                                     # pixels: by about so much more than the plate the head moves then
 FAR = 0.05                                      # of the photo's height: as far as a part is looked for from its place
 TALL = 4032                                     # pixels: the phone's photos
 STEP = 3.0                                      # mm down between the first two photos
 ALIKE = 0.6                                     # the least likeness of a part that is far off, and of one in its place
 SAME = 0.93
+HEAD = 60.0                                     # mm above the plate: about where those parts are when the head is parked
 MOST = 21.0                                     # mm the head may be brought down in all
 LEAST = 7.0                                     # and up
 
@@ -46,6 +51,49 @@ def _off(known: np.ndarray, now: np.ndarray, part, far: int) -> tuple[np.ndarray
     if x in (0, likeness.shape[1] - 1) or y in (0, likeness.shape[0] - 1):
         best = 0.0
     return np.array([_peak(likeness[y], x) + left - columns.start, _peak(likeness[:, x], y) + top - rows.start]), best
+
+
+def over_a_slip(known: np.ndarray, now: np.ndarray, camera: Camera) -> tuple[float, float, int]:
+    """How many mm higher than in the known photo the head is, though the phone has slipped a little since; and by how many
+    pixels its parts miss that, and how many of them were seen. `camera` is the map from the time of the known photo, or near it.
+
+    What is seen of the plate tells how the photo lies over the known one there. The head is nearer the lens and moves by
+    more, nobody knows by how much; but its parts then all move alike, while a head that is higher spreads them apart."""
+    h, w = known.shape[:2]
+    known, now = (cv2.cvtColor(p, cv2.COLOR_BGR2GRAY) for p in (known, now))
+    middle = lambda part: np.array([(part[0] + part[2] / 2) * w, (part[1] + part[3] / 2) * h])
+    turned = shift_of_plate(known, now)
+    lens = apply_homography(np.linalg.inv(camera.to_bed), np.array([camera.centre], float))[0]
+    rows, right = [], []
+    for part in PARTS.values():
+        off, alike = _off(known, now, part, int(FAR * h))
+        if alike < 0.75:
+            continue                                      # out of the picture: it comes back when the head is lower
+        at = middle(part)
+        out, rest = (at - lens) / (camera.height_mm - HEAD), off - (apply_homography(turned, at[None])[0] - at)
+        rows += [[out[0], 1, 0], [out[1], 0, 1]]
+        right += list(rest)
+    if not rows:
+        raise ValueError("the head is not seen well enough to tell its height")
+    rows, right = np.array(rows), np.array(right)
+    # The phone did not go far, which is all there is to go by while the head is so high that one part of it is seen.
+    little = np.array([[0, 1, 0], [0, 0, 1]]) / (ASIDE * h / TALL)
+    found = np.linalg.lstsq(np.r_[rows, little], np.r_[right, 0, 0], rcond=None)[0]
+    return float(found[0]), float(np.abs(rows @ found - right).max() * TALL / h), len(rows) // 2
+
+
+def lower_over_a_slip(known: np.ndarray, camera: Camera, look: Callable[[], np.ndarray], down: Callable[[float], None]) -> float:
+    """MOVES. `lower_to_known` for a phone that has slipped: the nearer the head is, the surer is the next look."""
+    moved = 0.0
+    for _ in range(6):
+        higher, miss, parts = over_a_slip(known, look(), camera)
+        if miss > 4 + abs(higher) or not -LEAST <= moved + higher <= MOST:
+            break
+        if abs(higher) < 0.15 and parts == len(PARTS):
+            return moved
+        down(higher)
+        moved += higher
+    raise ValueError("the head's height cannot be told from the photo")
 
 
 def shifts(known: np.ndarray, now: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
