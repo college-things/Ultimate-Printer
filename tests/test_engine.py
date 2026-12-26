@@ -11,6 +11,7 @@ import pytest
 
 from test_station import CAMERA, PAGE, board, moves, plate_photo  # noqa: F401
 from writemachine import engine, feel, station
+from writemachine.registration import apply_homography
 
 
 @pytest.fixture
@@ -42,6 +43,13 @@ def desk(board, tmp_path, monkeypatch):  # noqa: F811
     yield e
     server.shutdown()
     server.server_close()
+
+
+def shove(photo, pixels=9):
+    """The notebook goes aside on the plate, which stays where it is."""
+    page = apply_homography(np.linalg.inv(CAMERA.to_bed), np.array([[22, 14], [183, 14], [183, 213], [22, 213]], float))
+    on_it = cv2.fillConvexPoly(np.zeros(photo.shape[:2], np.uint8), page.round().astype(np.int32), 1) > 0
+    photo[on_it] = np.roll(photo, pixels, axis=1)[on_it]
 
 
 def do(e, **ask):
@@ -94,10 +102,18 @@ def test_home_needs_a_word_that_the_plate_is_free(desk, board):  # noqa: F811
 def test_a_notebook_that_moved_is_not_written_on(desk, board):  # noqa: F811
     do(desk, action="home", clear=True)
     do(desk, action="plan", text="hello")
-    desk.photo[:] = np.roll(desk.photo, 9, axis=1)                      # 1.5 mm
+    shove(desk.photo)                                                   # 1.5 mm
     state = do(desk, action="write")
     assert "has moved" in state["error"]
     assert "G1 X60.00 Y50.00 F1800" not in board.sent
+
+
+def test_a_phone_that_slipped_does_not_stop_the_page(desk, board):  # noqa: F811
+    do(desk, action="home", clear=True)
+    do(desk, action="plan", text="hello")
+    desk.photo[:] = np.roll(desk.photo, 9, axis=1)                      # the plate went with the notebook
+    assert not do(desk, action="write")["error"]
+    assert "G1 X60.00 Y50.00 F1800" in board.sent
 
 
 def test_the_layout_asked_for_reaches_every_page(desk, board, monkeypatch):  # noqa: F811

@@ -1,9 +1,7 @@
 """A page that was cut off goes on from the stroke it was in. Nothing is plugged in."""
 import time
 
-import numpy as np
-
-from test_engine import desk, do  # noqa: F401
+from test_engine import desk, do, shove  # noqa: F401
 from test_station import board  # noqa: F401
 from writemachine import carry_on, daemon, station
 
@@ -31,7 +29,7 @@ def test_another_page_is_not_written_on(desk, board):  # noqa: F811
     do(desk, action="home", clear=True)
     station.photograph(daemon.SOCKET.parent / "job" / "start.jpg")
     carry_on.keep(PAGE)
-    desk.photo[:] = np.roll(desk.photo, 9, axis=1)
+    shove(desk.photo)
     station.photograph(daemon.SOCKET.parent / "job" / "start.jpg")          # a new page was tried in between
     do(desk, action="carry_on")
     assert "has moved" in finished(desk)["error"] and not any(line.startswith("G1 X") for line in board.sent)

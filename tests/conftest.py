@@ -2,9 +2,19 @@ import cv2
 import numpy as np
 import pytest
 
+from writemachine import station
 from writemachine.plan import PagePlan, Word
 
 PPMM = 12.0
+
+
+@pytest.fixture(autouse=True)
+def apart_from_the_plotter(tmp_path_factory, monkeypatch):
+    """No test writes among the files of the real plotter: one once spoilt the photo that its camera's map was made with."""
+    out = tmp_path_factory.mktemp("out")
+    for name in ("VIEW", "PARKED", "LEFT_LOW"):
+        monkeypatch.setattr(station, name, out / getattr(station, name).name)
+    monkeypatch.setattr(station, "OUT", out)
 
 
 def draw(lines, size=(480, 720), width=5, dots=()):

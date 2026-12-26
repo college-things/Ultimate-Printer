@@ -407,8 +407,11 @@ def follow_phone(photo: np.ndarray) -> float:
     `photo` is of the parked bed. Returns by how many pixels it slipped; 0 if it did not, or if that cannot be told."""
     if not (VIEW.exists() and CAMERA.exists()):
         return 0.0
+    known = cv2.imread(str(VIEW))
+    if known is None or known.shape != photo.shape:       # said aloud: silently, a page once came out 2 mm aside
+        raise ValueError("the photo that the camera's map was made with is spoilt: calibrate the camera again")
     try:
-        camera, went = bed.follow(cv2.imread(str(VIEW)), photo, Camera.load(CAMERA))
+        camera, went = bed.follow(known, photo, Camera.load(CAMERA))
     except ValueError:
         return 0.0
     if went < SLIPPED:
@@ -772,9 +775,23 @@ def _answers_homed() -> bool:
         return False
 
 
+def laid_over(before: np.ndarray, after: np.ndarray) -> np.ndarray:
+    """`after` as the phone would have taken it from where it was for `before`: a phone that slips while the pen works moves
+    the whole picture, and ruled lines beside where they were look like ink."""
+    try:
+        shift = bed.shift_of_plate(before, after)
+    except ValueError:                                    # not enough of the plate is seen to tell
+        return after
+    h, w = before.shape[:2]
+    corners = np.float64([[[0, 0], [w, 0], [w, h], [0, h]]])
+    if np.linalg.norm(cv2.perspectiveTransform(corners, shift) - corners, axis=2).max() < SLIPPED:
+        return after                                      # as sharp as it is
+    return cv2.warpPerspective(after, np.linalg.inv(shift), before.shape[1::-1], borderMode=cv2.BORDER_REPLICATE)
+
+
 def moved(before: np.ndarray, after: np.ndarray, camera: Camera) -> float:
-    """How far, in millimetres, what lies on the bed has moved between two photos: the worst of nine places."""
-    a, b = (cv2.cvtColor(p, cv2.COLOR_BGR2GRAY).astype(np.float32) for p in (before, after))
+    """How far, in millimetres, what lies on the bed has moved on it between two photos: the worst of nine places."""
+    a, b = (cv2.cvtColor(p, cv2.COLOR_BGR2GRAY).astype(np.float32) for p in (before, laid_over(before, after)))
     worst, half = [], 200
     for x in (50, 95, 140):
         for y in (60, 115, 170):

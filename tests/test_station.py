@@ -552,3 +552,11 @@ def test_a_pulled_cable_ends_the_daemon_so_that_a_new_one_can_start(board, monke
     assert not daemon.SOCKET.exists()
     with pytest.raises(legacy.PlotterError, match="not running"):
         daemon.ask({"do": "status"})
+
+
+def test_a_spoilt_photo_of_the_plate_is_not_passed_over(plate):
+    folder, know, camera = plate
+    camera.save(station.CAMERA)
+    cv2.imwrite(str(station.VIEW), np.full((8, 8, 3), 200, np.uint8))
+    with pytest.raises(ValueError, match="calibrate"):
+        station.follow_phone(np.full((40, 30, 3), 200, np.uint8))

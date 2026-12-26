@@ -3,7 +3,7 @@ import cv2
 import numpy as np
 import pytest
 
-from writemachine import bed, height
+from writemachine import bed, height, station
 from writemachine.registration import Camera
 
 W, H, CAMERA = 1512, 2016, 400.0
@@ -94,3 +94,17 @@ def test_the_map_of_the_bed_follows_the_phone():
     spot = np.array([[300.0, 900.0], [1200.0, 1700.0]])
     assert np.abs(camera.machine(spot + [6.0, 4.0]) - lens().machine(spot)).max() < 0.05
     assert went == pytest.approx(np.hypot(6, 4), abs=0.3)
+
+
+def test_a_phone_that_slipped_did_not_move_the_notebook():
+    before, after = slipped(0), slipped(0, (9.0, 5.0))
+    assert station.moved(before, after, lens()) < 0.15    # 2 mm in the photo
+    assert np.abs(station.laid_over(before, after)[900:1500, 300:900].astype(float) - before[900:1500, 300:900]).mean() < 4
+    assert station.laid_over(before, before) is before    # as sharp as it was
+
+
+def test_a_notebook_that_moved_is_noticed_though_the_phone_slipped_too():
+    after = slipped(0, (9.0, 5.0))
+    left, right, top, bottom = int(0.25 * W), int(0.8 * W), int(0.3 * H), int(0.8 * H)
+    after[top:bottom, left:right] = np.roll(after, 8, axis=0)[top:bottom, left:right]
+    assert station.moved(slipped(0), after, lens()) > 1

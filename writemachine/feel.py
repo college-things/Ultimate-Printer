@@ -183,6 +183,7 @@ def settle(folder: Path, after: np.ndarray) -> tuple[float, float] | None:
     places = places[::max(1, len(places) // 60)]
     if before is None or len(places) < 8:
         return None
+    after = station.laid_over(before, after)
     all_ = np.mean([_darker(before, after, spot.at(height, camera), height, camera) for spot in places], axis=0)
     row, column = np.unravel_index(all_.argmax(), all_.shape)
     slip = float(STEPS[column]), float(STEPS[row])
@@ -232,9 +233,12 @@ def feel(folder: Path, told=None) -> list[tuple[float, float, float]]:
     for spot in spots:
         spot.top = min(HIGHEST, max(spot.guess + ABOVE, 6.0) if known is None else max(spot.guess + known + NEAR, 2.0))
     before = station.photograph(folder / "feel-0.jpg")
-    planned = folder / "bed.jpg"
-    if planned.exists() and station.moved(cv2.imread(str(planned)), before, camera) > 0.5:
-        raise ValueError("the notebook has moved since the text was laid out: lay it out again")
+    planned = cv2.imread(str(folder / "bed.jpg")) if (folder / "bed.jpg").exists() else None
+    if planned is not None:
+        if station.moved(planned, before, camera) > 0.5:
+            raise ValueError("the notebook has moved since the text was laid out: lay it out again")
+        before = station.laid_over(planned, before)       # the camera's map is that of the photo the text was laid out on
+        cv2.imwrite(str(folder / "feel-0.jpg"), before, [cv2.IMWRITE_JPEG_QUALITY, 95])
     lowest = max(BELOW, NEAR - (known or 0) - STEP)
     rounds = int(np.ceil(max(s.top - s.guess + lowest for s in spots) / STEP)) + 1
     wet: Spot | None = None
@@ -253,7 +257,7 @@ def feel(folder: Path, told=None) -> list[tuple[float, float, float]]:
             raise legacy.Stopped("stopped while feeling the paper")
         if state["state"] != "done":
             raise legacy.PlotterError(state.get("error") or "the paper could not be felt")
-        after = station.photograph(folder / "feel-1.jpg")
+        after = station.laid_over(before, station.photograph(folder / "feel-1.jpg"))
         for spot, height in now:
             strength, uneven = ink(before, after, spot, height + STEP / 2, camera)
             if strength > max(INK, 2.5 * uneven):
