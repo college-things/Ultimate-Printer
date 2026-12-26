@@ -126,7 +126,8 @@ class DaemonLink:
 
 
 def serve(port, path: Path = SOCKET) -> socketserver.ThreadingUnixStreamServer:
-    plotter = Plotter(port)
+    """`port` is a serial port, or a plotter that answers by itself (wireless.py)."""
+    plotter = port if hasattr(port, "handle") else Plotter(port)
 
     class Handler(socketserver.StreamRequestHandler):
         def handle(self):
@@ -153,7 +154,22 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", default="")
     port = parser.parse_args().port or legacy.find_ports()[0]
-    server = serve(legacy.open_port(port))
+    if port == "pixel":
+        from . import wireless
+        plotter = wireless.PixelPlotter()
+        plotter._reach()                                  # opens the app if need be
+        plotter.handle({"do": "status"})                  # and the plotter is there
+        server = serve(plotter)
+    elif port == "wifi":
+        from . import wireless
+        known = wireless.configured()
+        if known is None:
+            raise SystemExit("no Wi-Fi plotter is set up: wm wifi")
+        plotter = wireless.WirelessPlotter(known["host"], known["key"])
+        plotter.handle({"do": "status"})                  # there, and the key is right
+        server = serve(plotter)
+    else:
+        server = serve(legacy.open_port(port))
     print(f"holding {port}", flush=True)
     try:
         server.serve_forever()

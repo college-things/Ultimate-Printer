@@ -1,21 +1,25 @@
 package dev.ultimateprinter.eye
 
 import java.io.BufferedOutputStream
+import java.io.DataInputStream
+import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.Executors
+import org.json.JSONException
 import org.json.JSONObject
 
 const val PORT = 8765
+private const val LARGEST = 8_000_000
 
 /** Says why a request cannot be served; the text goes to the caller as it is. */
 class EyeException(val code: Int, message: String) : Exception(message)
 
-/** The whole HTTP API. Bound to 127.0.0.1: only the USB cable (adb forward) and this phone can reach it. */
-class Server(private val camera: Camera, private val status: () -> JSONObject) {
+/** The whole HTTP API. Bound to 127.0.0.1: only adb (by cable or Wireless debugging) and this phone can reach it. */
+class Server(private val camera: Camera, private val plotter: Plotter, private val status: () -> JSONObject) {
     private val pool = Executors.newCachedThreadPool()
 
     fun start() {
@@ -32,7 +36,8 @@ class Server(private val camera: Camera, private val status: () -> JSONObject) {
         client.soTimeout = 10_000
         client.tcpNoDelay = true
         val out = BufferedOutputStream(client.getOutputStream(), 1 shl 16)
-        val head = readHead(client.getInputStream()) ?: return
+        val input = client.getInputStream()
+        val head = readHead(input) ?: return
         val (method, path) = head[0].split(' ').let { it[0] to it.getOrElse(1) { "/" }.substringBefore('?') }
         // A web page open on this phone could reach the port through a made-up host name; its Host gives it away.
         val host = head.firstOrNull { it.startsWith("host:", true) }?.substringAfter(':')?.trim()?.substringBefore(':')
@@ -50,12 +55,26 @@ class Server(private val camera: Camera, private val status: () -> JSONObject) {
                 "POST /relight" -> { camera.relight(); json(out, 200, status()) }
                 "POST /torch/on" -> { camera.light(true); json(out, 200, status()) }
                 "POST /torch/off" -> { camera.light(false); json(out, 200, status()) }
+                "POST /plotter" -> json(out, 200, plotter.handle(body(input, head)))
                 "POST /unlock" -> { camera.unlock(); json(out, 200, status()) }
                 else -> throw EyeException(404, "no such request: $method $path")
             }
         } catch (e: EyeException) {
             json(out, e.code, JSONObject().put("error", e.message).put("in_front", camera.inFront))
+        } catch (e: PlotterException) {
+            json(out, 409, JSONObject().put("error", e.message))
+        } catch (e: JSONException) {
+            json(out, 400, JSONObject().put("error", "not a request: ${e.message}"))
         }
+    }
+
+    /** All of it or nothing: half a program must not be written. */
+    private fun body(input: InputStream, head: List<String>): JSONObject {
+        val size = head.firstOrNull { it.startsWith("content-length:", true) }?.substringAfter(':')?.trim()?.toIntOrNull() ?: 0
+        if (size !in 1..LARGEST) throw EyeException(413, "the program is empty or too long")
+        val bytes = ByteArray(size)
+        try { DataInputStream(input).readFully(bytes) } catch (e: EOFException) { throw EyeException(400, "the program did not arrive whole: send it again") }
+        return JSONObject(bytes.decodeToString())
     }
 
     private fun readHead(input: InputStream): List<String>? {

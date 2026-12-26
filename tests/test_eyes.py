@@ -379,3 +379,24 @@ def test_why_the_ipad_app_did_not_start(mux, monkeypatch, says, means):
     launches(monkeypatch, 1, says)
     with pytest.raises(eyes.EyeError, match=means):
         eyes.IPadEye(usbmuxd=mux.path).status()
+
+
+def test_a_phone_that_got_another_address_is_found_again(app, monkeypatch):
+    """The old address stays in adb's list as offline, and the first look at the network finds nothing."""
+    phone, asked = Air(app), []
+
+    def run(command, **rest):
+        line = " ".join(command[1:])
+        asked.append(line)
+        if line == "devices" and not phone.there:
+            return subprocess.CompletedProcess(command, 0, "List of devices attached\n10.0.0.4:4000\toffline\n", "")
+        if line == "mdns services" and asked.count(line) == 1:
+            return subprocess.CompletedProcess(command, 0, "List of discovered mdns services\n", "")
+        return phone(command, **rest)
+
+    monkeypatch.setattr(eyes, "_adb", lambda: "adb")
+    monkeypatch.setattr(eyes.subprocess, "run", run)
+    monkeypatch.setattr(eyes.time, "sleep", lambda _: None)
+    eye = eyes.PixelEye()
+    eye.status()
+    assert eye.serial == "10.0.0.5:4000" and "disconnect 10.0.0.4:4000" in asked

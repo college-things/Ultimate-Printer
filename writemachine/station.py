@@ -115,9 +115,10 @@ def eye() -> PixelEye:
 
 
 def _find_port(port: str) -> str:
-    ports = [port] if port else legacy.find_ports()
+    from . import wireless
+    ports = [port] if port else legacy.find_ports() or (["wifi"] if wireless.configured() else ["pixel"] if wireless.on_pixel() else [])
     if len(ports) != 1:
-        raise legacy.PlotterError(f"expected one plotter port, found {ports or 'none'}: plug it in and switch it on")
+        raise legacy.PlotterError(f"expected one plotter port, found {ports or 'none'}: plug it in, here or into the phone, and switch it on")
     return ports[0]
 
 
@@ -145,6 +146,19 @@ def connect(port: str = "") -> str:
 
 def send(*lines: str) -> list[list[str]]:
     return daemon.ask({"do": "send", "lines": list(lines)})["replies"]
+
+
+def turns_pages() -> bool:
+    """Whether a page turner is fitted and a person has set it up."""
+    try:
+        return daemon.ask({"do": "status"}, timeout=5).get("turner") is True
+    except (legacy.PlotterError, OSError, ValueError):
+        return False
+
+
+def turn_page(attempt: int = 1) -> None:
+    """MOVES the turner's arm over the page; the head must be parked. Whether a leaf went with it only a photo tells."""
+    daemon.ask({"do": "turn", "attempt": attempt}, timeout=60)
 
 
 def homed() -> bool:

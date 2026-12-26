@@ -8,6 +8,8 @@ config/camera.json
 config/connection.json
 tools/inkplan/hook.py
 firmware/.pio/
+firmware/wifi/.pio/
+config/wireless.json
 .DS_Store
 .pytest_cache/
 config/pen.json

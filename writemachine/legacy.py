@@ -370,5 +370,5 @@ def open_port(device: str, baud: int = 115200):
 
 def find_ports() -> list[str]:
     from serial.tools import list_ports
-    # The board's USB chip (CH340) shows up as a usbserial or wchusbserial device; headphones and the like do not.
+    # The board's USB chip (FT232R, a CH340 on copies) shows up as a usbserial or wchusbserial device; headphones and the like do not.
     return [p.device for p in list_ports.comports() if "usb" in p.device.lower() or "ttyACM" in p.device or p.device.upper().startswith("COM")]

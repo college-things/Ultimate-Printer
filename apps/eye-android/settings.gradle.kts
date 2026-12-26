@@ -14,4 +14,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "PrinterEye"
-include(":app")
+include(":app", ":bench")

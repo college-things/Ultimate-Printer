@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- FT232R, 0403:6001 -->
+    <usb-device vendor-id="1027" product-id="24577" />
+    <!-- CH340, 1a86:7523 -->
+    <usb-device vendor-id="6790" product-id="29987" />
+</resources>

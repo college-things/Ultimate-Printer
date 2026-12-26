@@ -168,6 +168,39 @@ def cmd_plot(args) -> int:
     return 0
 
 
+def cmd_wifi(args) -> int:
+    """Remembers the ESP8266 that holds the plotter's line (firmware/wifi/README.md)."""
+    import getpass
+    from . import wireless
+    try:
+        wireless.save(args.host, getpass.getpass("The key the ESP8266 said over USB: ").strip())
+        known = wireless.configured()
+        state = wireless.WirelessPlotter(known["host"], known["key"]).handle({"do": "status"})
+    except (ValueError, RuntimeError, OSError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    print(f"found, signal {state.get('signal')} dBm. Unplug the plotter's USB cable and run `wm connect --port wifi`.")
+    return 0
+
+
+def cmd_turner(args) -> int:
+    """Shows or changes the page turner's numbers, or MOVES it for one leaf."""
+    from . import daemon, legacy, station
+    try:
+        if args.turn:
+            station.turn_page(args.turn)
+            return 0
+        numbers = {}
+        for pair in args.set:
+            name, _, value = pair.partition("=")
+            numbers[name] = {"yes": True, "no": False}.get(value) if name == "ready" else float(value)
+        print(json.dumps(daemon.ask({"do": "turner", **({"set": numbers} if numbers else {})})["setup"], indent=2))
+        return 0
+    except (legacy.PlotterError, ValueError) as error:
+        print(error, file=sys.stderr)
+        return 1
+
+
 def cmd_station(args) -> int:
     """The plotter on the desk with the phone above it: see station.py."""
     from . import daemon, legacy, station
@@ -335,6 +368,10 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("connect", help="open the plotter's port and keep it open"); p.add_argument("--port", default="")
     p.set_defaults(run=cmd_station)
+    p = sub.add_parser("wifi", help="remember the ESP8266 that joins the plotter to the Wi-Fi"); p.add_argument("--host", default="plotter.local")
+    p.set_defaults(run=cmd_wifi)
+    p = sub.add_parser("turner", help="the page turner's numbers: `wm turner touch=62 speed=0.4 ready=yes`, or --turn 1 to MOVE it once")
+    p.add_argument("set", nargs="*", metavar="NAME=VALUE"); p.add_argument("--turn", type=int, choices=(1, 2, 3), help="how hard: 1 is the lightest"); p.set_defaults(run=cmd_turner)
     p = sub.add_parser("home", help="MOVES: home the axes, Z beside the notebook"); p.add_argument("--yes", action="store_true"); p.add_argument("--pen-out", action="store_true", help="nothing is in the holder")
     p.add_argument("--still-at", type=float, metavar="Z", help="the motors slept with a long pen in, and nothing moved the head up or down since: home X and Y only (parked, it is 25)")
     p.set_defaults(run=cmd_station)

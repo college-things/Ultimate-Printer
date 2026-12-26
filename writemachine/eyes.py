@@ -207,6 +207,13 @@ class PixelEye(Eye):
 
         there = ready()
         if not there:
+            for line in adb("devices"):               # the address it had before the router gave it another
+                if line[1:] == ["offline"] and self._wireless(line[0]):
+                    adb("disconnect", line[0])
+        for wait in (0, 1, 2):                        # what adb hears of the network comes and goes
+            if there:
+                break
+            time.sleep(wait)
             for line in adb("mdns", "services"):
                 if len(line) == 3 and line[1].startswith("_adb-tls-connect"):
                     adb("connect", line[2])

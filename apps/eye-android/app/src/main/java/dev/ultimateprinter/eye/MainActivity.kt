@@ -31,14 +31,22 @@ import org.json.JSONObject
 object Eye {
     lateinit var camera: Camera
         private set
+    lateinit var cable: Cable
+        private set
     private lateinit var app: Context
+    private val lamp by lazy { app.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "eye:page") }
+
+    /** The processor stays awake for as long as a page is written, whatever the screen does. */
+    val plotter = Plotter { on -> if (on) lamp.acquire(6 * 3_600_000L) else if (lamp.isHeld) lamp.release() }
+
     private val born = SystemClock.elapsedRealtime()
 
     fun start(context: Context) {
         if (::camera.isInitialized) return
         app = context.applicationContext
         camera = Camera(app)
-        Server(camera, ::status).start()
+        cable = Cable(app, plotter)
+        Server(camera, plotter, ::status).start()
     }
 
     private val store get() = app.getSharedPreferences("eye", Context.MODE_PRIVATE)
@@ -46,7 +54,7 @@ object Eye {
     // Kept on the phone, so a press is not forgotten if the app dies before the Mac asks.
     val stops get() = store.getInt("stops", 0)
 
-    @Synchronized fun stop() { store.edit().putInt("stops", stops + 1).commit() }
+    @Synchronized fun stop() { plotter.halt(); store.edit().putInt("stops", stops + 1).commit() }
 
     fun status(): JSONObject {
         val battery = app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -83,6 +91,7 @@ object Eye {
             .put("temperature_c", battery(BatteryManager.EXTRA_TEMPERATURE) / 10.0)
             .put("thermal_state", THERMAL.getOrElse(app.getSystemService(PowerManager::class.java).currentThermalStatus) { "unknown" })
             .put("stop_pressed", stops)
+            .put("plotter", cable.trouble ?: plotter.words() ?: JSONObject.NULL)
     }
 
     private val THERMAL = listOf("none", "light", "moderate", "severe", "critical", "emergency", "shutdown")
@@ -96,7 +105,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var resumed = false
     private val main = Handler(Looper.getMainLooper())
     private val refresh = object : Runnable {
-        override fun run() { describe(); main.postDelayed(this, 1000) }
+        override fun run() { plug(); describe(); main.postDelayed(this, 1000) }
     }
 
     override fun onCreate(saved: Bundle?) {
@@ -141,6 +150,17 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private fun allowed() = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
+    private var kept = false
+
+    private fun plug() {
+        val there = Eye.cable.look()
+        if (there == kept) return
+        // Only from the front may this service start, which is where the app is when the plotter is plugged in.
+        val service = Intent(this, Keep::class.java)
+        if (there) kept = runCatching { startForegroundService(service) }.isSuccess
+        else { stopService(service); kept = false }
+    }
+
     private fun describe() {
         val s = Eye.status()
         val lens = s.optDouble("lens_position", Double.NaN)
@@ -149,6 +169,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             append(if (s.getBoolean("focus_locked")) "  ·  LOCKED" else "  ·  auto")
             if (!lens.isNaN()) append(" %.2f dpt".format(lens))
             append("  ·  viewers ${s["viewers"]}  ·  ${s["battery_percent"]}%  ${s["temperature_c"]}°C")
+            if (!s.isNull("plotter")) append("\nplotter: ${s["plotter"]}")
         }
         stop.text = if (Eye.stops == 0) "STOP" else "STOP\n${Eye.stops}"
         glow(if (Eye.camera.state == "running") 0.2f else 0.03f)

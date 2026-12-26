@@ -26,6 +26,7 @@ CROOKED_DEG = 4.0
 FULL = 0.92                     # share of the rows with writing
 REMIND_S = 30
 LOOK_AGAIN_S = 0.8
+TURNS = 3                       # times the page turner may try before a person is called
 
 
 def look(photo: np.ndarray, before: np.ndarray | None) -> dict:
@@ -64,6 +65,7 @@ class Pages:
         self.phase = ""
         self.number, self.written = 1, 0
         self.swap: dict | None = None
+        self.call = ""                  # why a person has to change the page although there is a page turner
         self.job: dict = {"state": "idle"}
         self.rest = self._rest()
         self.taps: int | None = None
@@ -146,6 +148,7 @@ class Pages:
         """Waits for a person to change the page and lays the rest of the text out on it. False if that was enough."""
         before = cv2.imread(str(self.folder / "written.jpg"))
         self.taps, self.clicks = self._taps(), station.presses()   # `refused` is what was wrong with the page that lies there
+        self.call = "" if refused else self._turn(before)
         while True:
             photo = self._await_page(before, refused)
             if photo is None:
@@ -178,6 +181,27 @@ class Pages:
                 return False
             refused = ""
 
+    def _turn(self, before: np.ndarray) -> str:
+        """Lets the page turner change the page, if there is one. Whatever comes of it, `_await_page` looks at the bed next
+        as if a person had done it. Two leaves turned at once look like one: a blank page either way."""
+        if not station.turns_pages():
+            return ""
+        self.phase = "swap"
+        for attempt in range(1, TURNS + 1):
+            self.swap = {"sees": "same", "steady": 0, "steady_needed": STEADY, "ready_in": None, "hint": f"turning the page, try {attempt}"}
+            if self._over():
+                return ""
+            try:
+                if word(look(station.glance(self.folder / "swap.jpg"), before)) != "same":
+                    return ""                             # a hand is there, or somebody has changed the page already
+                station.turn_page(attempt)
+                self.wait(LOOK_AGAIN_S)
+                if word(look(station.glance(self.folder / "swap.jpg"), before)) != "same":
+                    return ""
+            except (legacy.PlotterError, PhoneError, OSError):
+                break
+        return "" if self._over() else "the page turner did not get hold of the page: change it by hand"
+
     def _taps(self) -> int | None:
         """The red button on the phone."""
         try:
@@ -199,11 +223,11 @@ class Pages:
     def _await_page(self, before: np.ndarray, refused: str) -> np.ndarray | None:
         self.phase = "swap"
         self.asked.clear()
-        self.swap = {"sees": "unsure", "steady": 0, "steady_needed": STEADY, "ready_in": None, "hint": refused}
+        self.swap = {"sees": "unsure", "steady": 0, "steady_needed": STEADY, "ready_in": None, "hint": refused or self.call}
         station.show("M70 S1", f"M117 Page {self.number} of {self.total()}", *([] if refused else ["M300 K1"]))
         steady, last, reminded = 0, None, time.monotonic()
         while not self._over():
-            hint = refused
+            hint = refused or self.call
             try:
                 photo = station.glance(self.folder / "swap.jpg")
                 seen = look(photo, before)
