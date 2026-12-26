@@ -38,6 +38,8 @@ FLAT = 3.0                      # mm: a notebook this high lies flat enough to w
 WHOLE = 110.0                   # mm of text down the page, from which its place is believed in full
 SOFT = 0.5                      # mm deeper for every mm above that: what three pages' darkness asked for
 DEEPEST = 3.6                   # mm: the holder's springs give 4
+LIGHT = 0.2                     # share of the press from which a stroke gets all of that: with a share of it the light ends
+                                # of strokes left no ink in a quarter of places on high paper, and an x lost its leg
 LETTER = 25.0                   # mm: a longer line is part of a drawing
 SLIP = 2.4                      # mm the pen may have slipped in its holder since it was calibrated
 REACH = 80.0                    # mm over which the surface may bend
@@ -308,7 +310,7 @@ def bend(folder: Path, old: Surface, new: Surface, pen: station.Pen, camera: Cam
         now = float(new(seen)[0])
         to = station._to_machine(under(seen, now, camera), pen)[0]
         pressed = min(1.0, max(0.0, pen.touch(height) - z) / pen.press_mm)
-        z_now = z + now - height - pressed * _deeper(now, pen)
+        z_now = z + now - height - min(1.0, pressed / LIGHT) * _deeper(now, pen)
         out.append(f"{line[:2]} X{to[0]:.3f} Y{to[1]:.3f} Z{max(0.0, z_now):.3f}" + (f" {feed[0]}" if feed else ""))
     flat = folder / "job-as-planned.gcode"
     shutil.copy(path, flat)

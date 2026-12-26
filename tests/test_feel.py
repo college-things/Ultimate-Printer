@@ -76,6 +76,19 @@ def test_the_arch_is_found_and_the_writing_follows_it(page, board):  # noqa: F81
     assert np.abs(down[:, 2] - pen.z_offset + 2 + deeper + feel.STEP / 2 - paper).max() < 0.75
 
 
+def test_light_ends_of_strokes_get_the_whole_extra_on_high_paper(board, tmp_path):  # noqa: F811
+    """A light end that got only its share of the extra depth left no ink there, and an x lost its leg."""
+    pen = station.Pen(dx=-11, dy=19, z_offset=6.2)
+    asked = [2.0, 1.0, 0.5]                                              # mm of press along one stroke, ever lighter
+    lines = ["G90", "G1 Z12.000 F600", "G0 X80.000 Y80.000 F6000"]
+    lines += [f"G1 X{81 + i}.000 Y80.000 Z{pen.touch(2) - press:.3f} F900" for i, press in enumerate(asked)]
+    (tmp_path / "job.gcode").write_text("\n".join(lines + ["G1 Z12.000 F600"]) + "\n")
+    level = lambda height: lambda seen: np.full(len(np.atleast_2d(seen)), float(height))  # noqa: E731
+    feel.bend(tmp_path, level(2), level(5), pen, CAMERA)
+    after = [float(line.split("Z")[1].split()[0]) for line in station.check(tmp_path / "job.gcode") if " X" in line and line.startswith("G1")][:3]
+    assert [pen.touch(5) - z for z in after] == pytest.approx([press + feel._deeper(5, pen) for press in asked], abs=0.01)
+
+
 def test_marks_lie_inside_the_letters(page, board):  # noqa: F811
     """At the height where the pen meets the paper it is where the letter will be."""
     strokes = feel._strokes(page)
