@@ -89,11 +89,12 @@ def test_a_bed_that_is_another_one_gives_no_height():
     assert went == []
 
 
-def test_the_map_of_the_bed_follows_the_phone():
-    camera, went = bed.follow(slipped(0), slipped(0, (6.0, 4.0)), lens())
+@pytest.mark.parametrize("slip", [(6.0, 4.0), (-26.0, -6.0)])   # a mm, and the 5 mm it was found aside by one day
+def test_the_map_of_the_bed_follows_the_phone(slip):
+    camera, went = bed.follow(slipped(0), slipped(0, slip), lens())
     spot = np.array([[300.0, 900.0], [1200.0, 1700.0]])
-    assert np.abs(camera.machine(spot + [6.0, 4.0]) - lens().machine(spot)).max() < 0.05
-    assert went == pytest.approx(np.hypot(6, 4), abs=0.3)
+    assert np.abs(camera.machine(spot + slip) - lens().machine(spot)).max() < 0.05
+    assert went == pytest.approx(np.hypot(*slip), abs=0.3)
 
 
 def test_a_phone_that_slipped_did_not_move_the_notebook():

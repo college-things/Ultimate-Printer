@@ -200,9 +200,18 @@ def calibrate_from_known(photo: np.ndarray, known: np.ndarray, known_camera: Cam
     return _camera_from(corners, photo.shape, plate)[0], miss
 
 
-def shift_of_plate(known: np.ndarray, now: np.ndarray, most: float = 0.011) -> np.ndarray:
+def shift_of_plate(known: np.ndarray, now: np.ndarray, most: float = 0.025) -> np.ndarray:
     """How a photo of the plate lies over an earlier one, as a homography from its pixels, though a notebook covers most of it
     and the phone has slipped a little: by up to `most` of the photo's height. The bed must stand where it stood."""
+    try:                                              # it mostly goes a little, and a short look finds fewer false places
+        return _shift_of_plate(known, now, min(most, 0.011))
+    except ValueError:
+        if most <= 0.011:
+            raise
+    return _shift_of_plate(known, now, most)
+
+
+def _shift_of_plate(known: np.ndarray, now: np.ndarray, most: float) -> np.ndarray:
     known, now = (cv2.cvtColor(p, cv2.COLOR_BGR2GRAY) if p.ndim == 3 else p for p in (known, now))
     if known.shape != now.shape:
         raise ValueError("the photos are not of one size")
@@ -226,9 +235,14 @@ def shift_of_plate(known: np.ndarray, now: np.ndarray, most: float = 0.011) -> n
             there.append((x + i - far + fine(*(float(v) for v in likeness[j, i - 1:i + 2])), y + j - far + fine(*(float(v) for v in likeness[j - 1:j + 2, i]))))
     here, there = np.float64(here).reshape(-1, 2), np.float64(there).reshape(-1, 2)
     unknown = "the phone or the bed is not where it was"
+    if len(here):                                     # a phone that slips takes the whole plate along: matches elsewhere are false
+        went = there - here
+        alike = np.linalg.norm(went - np.median(went, axis=0), axis=1) < 0.005 * h
+        here, there = here[alike], there[alike]
+        slip = float(np.hypot(*np.median(went, axis=0)))  # the lens bends the picture a little otherwise in another place
     if len(here) < 30:
         raise ValueError(unknown)
-    shift, good = cv2.findHomography(here, there, cv2.RANSAC, 1.5 * h / 4032)
+    shift, good = cv2.findHomography(here, there, cv2.RANSAC, 1.5 * h / 4032 + 0.03 * slip)
     good = np.zeros(len(here), bool) if good is None else good.ravel() > 0
     if good.sum() < 30 or good.mean() < 0.6 or np.ptp(here[good, 0]) < 0.6 * w or np.ptp(here[good, 1]) < 0.35 * h:
         raise ValueError(unknown)

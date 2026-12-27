@@ -125,7 +125,12 @@ class Pages:
     def _write(self) -> None:
         if self.plan.get("felt"):
             self.phase, self.feeling = "feel", {"round": 0, "rounds": 0, "found": 0, "spots": 0}
-            feel.feel(self.folder, lambda *told: setattr(self, "feeling", dict(zip(("round", "rounds", "found", "spots"), told))))
+            def told(*now) -> None:
+                if self.stopped.is_set():                 # asked for during the photo, when there was no motion to stop
+                    raise legacy.Stopped("stopped while feeling the paper")
+                self.feeling = dict(zip(("round", "rounds", "found", "spots"), now))
+
+            feel.feel(self.folder, told)
             self.phase, self.feeling = "write", None
         self.job = station.write(self.folder / "job.gcode", self._told, self.number, self.total())
         self._told(self.job)

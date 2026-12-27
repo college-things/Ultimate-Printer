@@ -219,6 +219,23 @@ def test_the_paper_is_felt_before_a_page_only_when_asked(desk, board, monkeypatc
     assert do(desk, action="write")["job"]["state"] == "done" and felt == [desk.folder]
 
 
+def test_a_stop_during_the_photo_ends_the_feeling(desk, board, monkeypatch):  # noqa: F811
+    """No motion runs then that could be stopped, and the next round used to begin all the same."""
+    rounds = []
+
+    def feeling(folder, told):
+        for number in range(8):
+            told(number, 8, 0, 7)
+            rounds.append(number)
+            desk.do({"action": "stop"})                   # the pen is up and the phone takes its photo
+
+    monkeypatch.setattr(feel, "feel", feeling)
+    do(desk, action="home", clear=True)
+    do(desk, action="plan", text="hello", felt=True)
+    assert do(desk, action="write")["job"]["state"] == "stopped" and rounds == [0]
+
+
+
 def test_a_photo_of_a_page_is_copied(desk, board, monkeypatch):  # noqa: F811
     asked = []
     monkeypatch.setattr(station, "copy", lambda path, folder, **more: asked.append((path.read_bytes(), more)) or {"strokes": 1})
