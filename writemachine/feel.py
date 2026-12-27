@@ -174,9 +174,10 @@ def ink(before: np.ndarray, after: np.ndarray, spot: Spot, height: float, camera
     return float(seen.max()) - middle, 1.48 * float(np.median(np.abs(seen - middle)))
 
 
-def settle(folder: Path, after: np.ndarray) -> tuple[float, float] | None:
+def settle(folder: Path, after: np.ndarray, slid=(0.0, 0.0)) -> tuple[float, float] | None:
     """Once a page that was felt is written: how far from its place all of it stands, in mm. The pen's place is put right
-    by that for the next pages. This page kept the old one, so that its letters went over the marks."""
+    by that for the next pages. This page kept the old one, so that its letters went over the marks.
+    A sheet that slid took its letters along by `slid`: that says nothing about the pen."""
     pen, camera, strokes = station.Pen.load(), Camera.load(station.CAMERA), _strokes(folder)
     before, touches = cv2.imread(str(folder / "feel-0.jpg")), json.loads((folder / "touches.json").read_text())
     height, places = float(np.median([t[2] for t in touches])), pieces(strokes, camera)
@@ -189,6 +190,7 @@ def settle(folder: Path, after: np.ndarray) -> tuple[float, float] | None:
     slip = float(STEPS[column]), float(STEPS[row])
     if all_.max() - np.median(all_) < INK / 2 or 0 in (row, column) or len(STEPS) - 1 in (row, column):
         return None
+    slip = slip[0] - float(slid[0]), slip[1] - float(slid[1])
     # The paper gives way a little differently from place to place: three short texts on one sheet stood 1.3 mm apart at most.
     # A few lines therefore tell less about the pen than a full page.
     share = float(np.clip(np.ptp(np.vstack([s.seen for s in places])[:, 1]) / WHOLE, 0.3, 1.0))

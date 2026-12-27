@@ -33,6 +33,11 @@ def _put(path: Path, text: str) -> None:
     os.replace(fresh, path)
 
 
+def whole(lines: list[str], later: list[str] | None) -> list[str]:
+    """A page sent in parts, as if it were sent at once: only the last part ends with parking the head."""
+    return lines[:-END] + later if later else lines
+
+
 def keep(lines: list[str]) -> None:
     """At the start of a page. The photo it began with is kept too: the next page tried would replace it."""
     pen = station.Pen.load()

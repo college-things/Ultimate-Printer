@@ -26,7 +26,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import bed, daemon, legacy
+from . import bed, daemon, legacy, slide
 from .eyes import EyeError, PixelEye
 from .height import lower_over_a_slip, lower_to_known, shifts
 from .registration import Camera, apply_homography
@@ -739,17 +739,18 @@ def check(gcode_path: Path) -> list[str]:
     return lines
 
 
-def _run(lines: list[str], pen_up: str, progress=None, camera: PixelEye | None = None) -> dict:
-    """Sends lines and waits. A tap on the phone's screen stops the pen."""
-    taps = None
-    if camera is not None:
+def _run(lines: list[str], pen_up: str, progress=None, camera: PixelEye | None = None, later: list[str] | None = None,
+         taps: int | None = None) -> dict:
+    """Sends lines and waits. A tap on the phone's screen stops the pen, also one made since `taps` were counted. `later` is
+    what comes after these lines on the same page, for the case that the power goes."""
+    if camera is not None and taps is None:
         try:
             taps = camera.status().get("stop_pressed")
         except EyeError:
             camera = None
     OUT.mkdir(exist_ok=True)
     LEFT_LOW.touch()                                      # should the power go, the pen stays where it is, and nobody knows how high
-    daemon.ask({"do": "run", "lines": lines, "pen_up": pen_up})
+    daemon.ask({"do": "run", "lines": lines, "pen_up": pen_up, **({} if later is None else {"later": later})})
     while True:
         time.sleep(0.5)
         state = daemon.ask({"do": "status"})["job"]
@@ -828,8 +829,22 @@ def _with_progress(lines: list[str], minutes: float, page: int, pages: int) -> l
     return out
 
 
-def write(gcode_path: Path, progress=None, page: int = 1, pages: int = 1) -> dict:
-    """MOVES, PEN DOWN. Sends one prepared page and waits for it. Refuses if the page has moved since it was planned."""
+def _follow(lines: list[str], by: np.ndarray, known: np.ndarray) -> tuple[list[str], np.ndarray]:
+    """The lines moved with the sheet; only as far as before if the pen can't get there."""
+    machine, moved_lines = plotter(), slide.shifted(lines, by)
+    for line in moved_lines:
+        x, y = (re.search(rf"^G[01]\b.*{axis}(-?[\d.]+)", line) for axis in "XY")
+        if x and not WRITE_X_MIN <= float(x[1]) <= machine.x_max or y and not 0 <= float(y[1]) <= machine.y_max:
+            return slide.shifted(lines, known), known
+    return moved_lines, by
+
+
+def write(gcode_path: Path, progress=None, page: int = 1, pages: int = 1, stopped=None) -> dict:
+    """MOVES, PEN DOWN. Sends one prepared page and waits for it. Refuses if the page has moved since it was planned.
+
+    The sheet may creep under its straps while it is written on. After the first line, and then less and less often, the pen is
+    taken away for a photo, and what is left of the page follows the sheet (slide.py). `stopped` says whether to end there."""
+    from . import carry_on
     lines = check(gcode_path)
     if _version() >= (2, 0):
         report = gcode_path.parent / "report.json"
@@ -837,18 +852,67 @@ def write(gcode_path: Path, progress=None, page: int = 1, pages: int = 1) -> dic
         lines = _with_progress(lines, minutes, page, pages)
         show("M70 S0")
     _need_home()
-    planned_on = gcode_path.parent / "bed.jpg"
+    planned_on, watch = gcode_path.parent / "bed.jpg", None
     if planned_on.exists():
         now = photograph(gcode_path.parent / "start.jpg")
         off = moved(cv2.imread(str(planned_on)), now, Camera.load(CAMERA))
         if off > 0.5:
             raise ValueError("the notebook has moved since the text was laid out: lay it out again")
-    lines = _over_the_straps(lines) + [f"G1 Z{PARK_Z:.2f} F600", f"G0 X{PARK_X:.1f} Y0 F6000", "M400"]
+        watch = slide.Watch.of(gcode_path.parent, Camera.load(CAMERA))
+    up, away = f"G1 Z{PARK_Z:.2f} F600", [f"G1 Z{PARK_Z:.2f} F600", f"G0 X{PARK_X:.1f} Y0 F6000", "M400"]
     try:
         camera = eye()
     except EyeError:
         camera = None
-    return _run(lines, f"G1 Z{PARK_Z:.2f} F600", progress, camera)     # a stop lifts it as high, wherever it is
+    if watch is None:
+        return _run(_over_the_straps(lines) + away, up, progress, camera)     # a stop lifts it as high, wherever it is
+    try:
+        taps = camera.status().get("stop_pressed") if camera else None
+    except EyeError:
+        taps = None
+    clicks, begin, seconds, repeats, pen, slides = presses(), 0, 0.0, 0, Pen.load(), []
+    known, by = np.zeros(2), watch.look(now)
+    watch.budget = slide.SOON                             # it creeps most under the first lines
+    while True:
+        slides.append({"line": begin, "mm": np.round(watch.by, 3).tolist(), "seen": watch.seen})
+        (gcode_path.parent / "slides.json").write_text(json.dumps(slides))
+        left, known = _follow(lines[begin:], by, known)
+        end = slide.pause(lines, begin, watch.budget)
+        size = len(left) if end is None else end - begin
+        # The pace and the way of counting set before are still those of the lines to come.
+        set_before = [l for l in lines[:begin] if l.startswith("M204")][-1:] + slide.shifted(slide.once_more(lines, begin), known)
+        if np.linalg.norm(by) > slide.LOOSE:              # not a ValueError: something is written already
+            carry_on.keep(_over_the_straps(set_before + left) + away)     # it goes on where the sheet lies now
+            raise RuntimeError(f"the sheet has slid by {np.linalg.norm(by):.1f} mm: the straps do not hold it")
+
+        def told(state: dict) -> None:
+            if progress:
+                done = begin + size * float(state.get("percent") or 0) / 100
+                over = state["state"] == "done" and end is not None
+                progress({**state, "percent": int(100 * done / len(lines)), **({"state": "writing"} if over else {})})
+
+        state = _run(_over_the_straps(set_before + left[:size]) + away, up, told, camera,
+                     later=left[size:] + away if end is not None else [], taps=taps)
+        seconds, repeats = seconds + float(state.get("seconds") or 0), repeats + int(state.get("repeats") or 0)
+        if state["state"] != "done" or end is None:
+            return {**state, "percent": int(100 * (begin + size * float(state.get("percent") or 0) / 100) / len(lines)),
+                    "seconds": round(seconds, 1), "repeats": repeats}
+        watch.wrote(left[:size], pen)
+        photo, now_clicks = photograph(gcode_path.parent / "start.jpg"), presses()    # the newest is what a cut-off page is held against
+        if stopped is not None and stopped() or clicks and now_clicks and now_clicks[1] > clicks[1]:
+            carry_on.forget()
+            return {**state, "state": "stopped", "percent": 100 * end // len(lines), "seconds": round(seconds, 1), "repeats": repeats}
+        begin, by = end, watch.look(photo)
+
+
+def slid(folder: Path, photo: np.ndarray) -> np.ndarray | None:
+    """How far the sheet of the page just written lies from where it was when the page was laid out; None if nothing tells."""
+    watch = slide.Watch.of(folder, Camera.load(CAMERA)) if CAMERA.exists() else None
+    if watch is None:
+        return None
+    watch.wrote((folder / "job.gcode").read_text().splitlines(), Pen.load())
+    by = watch.look(photo)
+    return by if watch.seen else None
 
 
 def test_strokes(folder: Path, paper_mm: float, x: float, y: float) -> dict:

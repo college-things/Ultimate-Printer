@@ -132,7 +132,7 @@ class Pages:
 
             feel.feel(self.folder, told)
             self.phase, self.feeling = "write", None
-        self.job = station.write(self.folder / "job.gcode", self._told, self.number, self.total())
+        self.job = station.write(self.folder / "job.gcode", self._told, self.number, self.total(), stopped=self.stopped.is_set)
         self._told(self.job)
         if self.job["state"] == "failed":
             station.show("M300 K5")
@@ -143,7 +143,8 @@ class Pages:
             self.written = self.number
             shutil.copy(self.folder / "written.jpg", self.folder / f"written-{self.number}.jpg")
             if self.plan.get("felt") and (self.folder / "touches.json").exists():
-                feel.settle(self.folder, photo)
+                by = station.slid(self.folder, photo)
+                feel.settle(self.folder, photo, (0.0, 0.0) if by is None else by)
 
     def _told(self, job: dict) -> None:
         self.job = dict(job)

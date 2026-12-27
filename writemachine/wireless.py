@@ -42,6 +42,7 @@ class WirelessPlotter:
         self.address, self.key = (host, port), key
         self.job, self.page, self.lock = {"state": "idle"}, False, threading.Lock()
         self.last: dict = {}
+        self.later = False                                # the page goes on after the program that runs
         self.unheard = False                              # a page was running when it was last heard of
 
     def _ask(self, request: dict, body: bytes = b"", timeout: float = 200, tries: int = 3) -> dict:
@@ -95,7 +96,7 @@ class WirelessPlotter:
             if self.page:
                 if job["state"] == "writing":
                     carry_on.reached(job.get("line", 0))
-                elif job["state"] in ("done", "stopped"):
+                elif job["state"] == "stopped" or job["state"] == "done" and not self.later:
                     carry_on.forget()
                 if job["state"] != "writing":
                     self.page = False
@@ -108,10 +109,11 @@ class WirelessPlotter:
         from . import carry_on
         if any("\n" in line or len(line) > 150 for line in ask["lines"]):
             raise RuntimeError("a line of the program is too long")
-        page = any(line.startswith("M73") for line in ask["lines"])
+        later = ask.get("later")                         # the rest of the page, sent after a look at the sheet
+        page = later is not None or any(line.startswith("M73") for line in ask["lines"])
         with self.lock:
             if page:
-                carry_on.keep(ask["lines"])
+                carry_on.keep(carry_on.whole(ask["lines"], later))
             try:
                 reply = self._hand_over(ask)
             except (RuntimeError, OSError):
@@ -122,7 +124,7 @@ class WirelessPlotter:
                 if not page:
                     raise
                 reply = {"started": True}
-            self.page, self.job = page, {"state": "writing", "percent": 0, "started": time.time()}
+            self.page, self.later, self.job = page, bool(later), {"state": "writing", "percent": 0, "started": time.time()}
             return reply
 
     def _hand_over(self, ask: dict) -> dict:

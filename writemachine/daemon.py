@@ -46,7 +46,7 @@ class Plotter:
             self.stop.clear()
             self.link.repeats = 0
             self.job = {"state": "writing", "percent": 0, "started": time.time()}
-            threading.Thread(target=self._run, args=(ask["lines"],), daemon=True).start()
+            threading.Thread(target=self._run, args=(ask["lines"], ask.get("later")), daemon=True).start()
             return {"started": True}
         raise RuntimeError(f"unknown request {what}")
 
@@ -58,9 +58,10 @@ class Plotter:
             self.slept = False                            # `station.home` ends with the one, `station.resume` starts with the other
         return reply
 
-    def _run(self, lines: list[str]) -> None:
+    def _run(self, lines: list[str], later: list[str] | None = None) -> None:
+        """`later` is the rest of the same page, sent after a look at the sheet: it is kept, and not forgotten in between."""
         from . import carry_on
-        page = any(line.startswith("M73") for line in lines)     # not a test or a touch: worth going on with after a power cut
+        page = later is not None or any(line.startswith("M73") for line in lines)     # not a test or a touch: worth going on with after a power cut
 
         def told(i: int, n: int) -> None:
             self.job.update(percent=100 * i // n)
@@ -69,10 +70,10 @@ class Plotter:
 
         try:
             if page:
-                carry_on.keep(lines)
+                carry_on.keep(carry_on.whole(lines, later))
             with self.lock:
                 self.link.stream(lines, progress=told, should_stop=self.stop.is_set)
-            if page:
+            if page and not later:
                 carry_on.forget()
             self.job.update(state="done", percent=100)
         except legacy.Stopped:
