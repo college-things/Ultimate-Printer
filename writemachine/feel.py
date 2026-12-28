@@ -43,6 +43,8 @@ LIGHT = 0.2                     # share of the press from which a stroke gets al
 LETTER = 25.0                   # mm: a longer line is part of a drawing
 SLIP = 2.4                      # mm the pen may have slipped in its holder since it was calibrated
 REACH = 80.0                    # mm over which the surface may bend
+GIVES = np.array([10, 4, 4, 3, 3, 3.0])   # mm the photo's surface may be off by over REACH: shifted, tilted, bent
+FELT = 0.3                      # mm a touch may be off by
 
 
 @dataclass
@@ -93,8 +95,8 @@ class Surface:
         """The same surface moved to where the paper was felt. It would rather shift than tilt, and rather tilt than bend."""
         places = np.array([s.seen.mean(axis=0) for s in spots])
         off = np.array([s.found for s in spots]) - self(places)
-        a = np.r_[_terms(places, self.middle) / 0.3, np.diag(1 / np.array([10, 4, 4, 3, 3, 3.0]))]
-        return Surface(self.terms + np.linalg.lstsq(a, np.r_[off / 0.3, np.zeros(6)], rcond=None)[0], self.middle)
+        a = np.r_[_terms(places, self.middle) / FELT, np.diag(1 / GIVES)]
+        return Surface(self.terms + np.linalg.lstsq(a, np.r_[off / FELT, np.zeros(6)], rcond=None)[0], self.middle)
 
 
 def _strokes(folder: Path) -> list[np.ndarray]:
@@ -134,19 +136,20 @@ def hiding(strokes: list[np.ndarray], camera: Camera) -> list[Spot]:
 
 
 def choose(all_: list[Spot], count: int = SPOTS) -> list[Spot]:
-    """The outermost ones first, then always the one farthest from those taken: heights between them are then known best."""
+    """Always the piece whose height would be known worst from the ones taken: what lies outside of all touches is worse than
+    guessed. Taken by distance alone, the date over a page was left out, and the pen passed a millimetre above the paper."""
     if not all_:
         return []
     places = np.array([s.seen.mean(axis=0) for s in all_])
-    away = np.hypot(*(places - places.mean(axis=0)).T)
-    taken: list[int] = []
-    while len(taken) < min(count, len(all_)):
-        best = int(np.argmax(away))
-        if taken and away[best] < APART:
-            break
+    terms, taken = _terms(places, places.mean(axis=0)), []
+    known = np.diag(1 / GIVES ** 2)
+    allowed = np.ones(len(all_), bool)
+    while len(taken) < count and allowed.any():
+        unsure = np.einsum("ij,jk,ik->i", terms, np.linalg.inv(known), terms)
+        best = int(np.argmax(np.where(allowed, unsure, -1.0)))
         taken.append(best)
-        near = np.hypot(*(places - places[best]).T)
-        away = near if len(taken) == 1 else np.minimum(away, near)
+        known += np.outer(terms[best], terms[best]) / FELT ** 2
+        allowed &= np.hypot(*(places - places[best]).T) >= APART
     return [all_[i] for i in taken]
 
 

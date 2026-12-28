@@ -167,3 +167,20 @@ def test_a_graph_is_not_touched_where_letters_are_near(page):
     rows = np.array([s.at(2.0, CAMERA).mean(axis=0)[1] for s in spots])
     assert not (np.abs(rows - 110) < 0.5).any() and (np.abs(rows - 200) < 0.5).any()
     assert feel.hiding([near], CAMERA)                    # a page with nothing but a drawing is felt all the same
+
+
+def test_a_short_line_at_the_top_is_felt_too():
+    """A date over the middle of a page: seven places far from one another left it out, and it was written in the air."""
+    rows = [(y, x) for y in range(56, 176, 8) for x in range(72, 186, 9)] + [(39, x) for x in (113, 122, 131)]
+    spots = [feel.Spot(np.c_[np.linspace(x, x + 3, 13), np.full(13, float(y))], 4.0) for y, x in rows]
+    chosen = np.array([s.seen.mean(axis=0) for s in feel.choose(spots)])
+    assert len(chosen) == feel.SPOTS and chosen[:, 1].min() == 39 and chosen[:, 1].max() > 160
+    assert min(np.hypot(*(a - b)) for i, a in enumerate(chosen) for b in chosen[:i]) >= feel.APART
+    # The photo has the paper 2 mm too high at the top and right at the bottom: every line gets its height all the same.
+    places = np.array([s.seen.mean(axis=0) for s in spots])
+    truth = lambda p: 4.0 - 2.0 * np.clip((170 - p[:, 1]) / 130, 0, 1) ** 2
+    felt = feel.choose(spots)
+    for spot in felt:
+        spot.found = float(truth(spot.seen.mean(axis=0)[None])[0])
+    flat = feel.Surface.of(places, np.full(len(places), 4.0))
+    assert np.abs(flat.through(felt)(places) - truth(places)).max() < 0.5
