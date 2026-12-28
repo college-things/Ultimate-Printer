@@ -146,6 +146,24 @@ def test_a_loose_sheet_is_not_written_on(sheet, board):  # noqa: F811
     assert [l for l in carry_on.rest(kept, 0) if "Z8.000 F600" in l] == begun
 
 
+def test_a_page_does_not_go_on_by_itself_after_the_motors_were_let_go(sheet, board, monkeypatch):  # noqa: F811
+    """The Mac slept between two parts of a page. When it woke, the sheet might have been gone."""
+    folder, lies = sheet
+    lies((0, 0))
+    run = station._run
+
+    def and_sleep(*a, **k):
+        state = run(*a, **k)
+        monkeypatch.setattr(station, "homed", lambda: False)
+        return state
+    monkeypatch.setattr(station, "_run", and_sleep)
+    with pytest.raises(RuntimeError, match="let go"):
+        station.write(folder / "job.gcode")
+    written, kept = len(words(board)), json.loads(carry_on._file().read_text())["lines"]
+    assert 0 < written < 20 and moves(board)[-1] == "G0 X234.0 Y0 F6000"
+    assert carry_on.waiting() == 0 and sum("Z8.000 F600" in l for l in kept) == 60 - written
+
+
 def test_a_stop_during_the_photo_counts(sheet, board):  # noqa: F811
     folder, lies = sheet
     lies((0, 0))

@@ -898,6 +898,12 @@ def write(gcode_path: Path, progress=None, page: int = 1, pages: int = 1, stoppe
             return {**state, "percent": int(100 * (begin + size * float(state.get("percent") or 0) / 100) / len(lines)),
                     "seconds": round(seconds, 1), "repeats": repeats}
         watch.wrote(left[:size], pen)
+        if not homed():
+            # The way to the plotter was lost for so long that the motors were let go. By now the head may have been moved and the
+            # sheet taken away: nothing goes on by itself.
+            pace = [l for l in lines[:end] if l.startswith("M204")][-1:]
+            carry_on.keep(_over_the_straps(pace + left[size:]) + away)
+            raise RuntimeError("the plotter was out of reach for so long that its motors were let go: the rest of the page waits")
         photo, now_clicks = photograph(gcode_path.parent / "start.jpg"), presses()    # the newest is what a cut-off page is held against
         if stopped is not None and stopped() or clicks and now_clicks and now_clicks[1] > clicks[1]:
             carry_on.forget()
