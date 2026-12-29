@@ -81,15 +81,31 @@ def test_a_skipped_start_and_a_hole_in_a_line_are_found(page):
     assert wet is not None and len(wet.path) > 10
 
 
-def test_a_line_that_stands_beside_the_others_is_gone_over_where_it_stands(page):
-    long = page.lines[-1]
-    photo = written(page.lines[:-1] + [long[:60] + [0, 0.9], long[72:] + [0, 0.9]])
-    gap, = again.missing(page.folder, photo)[0]
-    np.testing.assert_allclose(gap.aside, [0, 0.9], atol=0.25)
-    lines = again.program([gap], None, np.array([0.5, 0.0]), 14.7)
+def test_the_pen_goes_where_it_went_the_first_time_and_with_the_ink(page):
+    """The table of 2026-12-29: its right line seemed to stand 1 mm aside in the photo, and the hole was filled 1.2 mm beside it."""
+    long, there = page.lines[-1], page.lines[:-1] + [page.lines[-1][:60], page.lines[-1][70:]]
+    first = written(there, by=(0.9, 0.0))                 # aside in the photo, for whatever reason
+    (page.folder / "slides.json").write_text(json.dumps([{"line": 0, "mm": [0.0, 0.0]}, {"line": 400, "mm": [0.3, 0.1]}]))
+    gap, = again.missing(page.folder, first)[0]
+    looks = again.Looks(page.folder, station.check(page.folder / "job.gcode"), first, CAMERA)
+    np.testing.assert_allclose(looks.by(gap, first), [0.3, 0.1])
+    np.testing.assert_allclose(looks.by(gap, written(there, by=(1.4, 0.0))), [0.8, 0.1], atol=0.12)     # it has slid since
+    lines = again.program([gap], [np.array([0.3, 0.1])], 14.7)
     drawn = np.array([[float(part[1:]) for part in l.split()[1:3]] for l in lines if l.startswith("G1")])
-    np.testing.assert_allclose(drawn[:, 1], gap.path[0, 1] + gap.aside[1], atol=0.02)
-    assert drawn[:, 0].min() == pytest.approx(gap.path[:, 0].min() + 0.5 + gap.aside[0], abs=0.02)
+    np.testing.assert_allclose(drawn, gap.path[:, :2] + [0.3, 0.1], atol=0.001)
+
+
+def test_ink_that_came_out_beside_its_gap_is_not_drawn_a_second_time(page, monkeypatch):
+    long, photos = page.lines[-1], []
+    there = page.lines[:-1] + [long[:60], long[70:]]
+
+    def photograph(path):
+        photos.append(path)
+        return written(there + [long[57:73] + [0, 1.4]])
+
+    monkeypatch.setattr(station, "photograph", photograph)
+    again.go_over(page.folder, written(there))
+    assert len(photos) == 1
 
 
 def test_the_gaps_are_drawn_until_they_are_gone(page, monkeypatch):

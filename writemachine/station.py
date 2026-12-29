@@ -931,6 +931,7 @@ def write(gcode_path: Path, progress=None, page: int = 1, pages: int = 1, stoppe
             carry_on.forget()
             return {**state, "state": "stopped", "percent": 100 * end // len(lines), "seconds": round(seconds, 1), "repeats": repeats}
         begin, by = end, watch.look(photo)
+        cv2.imwrite(str(gcode_path.parent / f"look-{len(slides)}.jpg"), photo, [cv2.IMWRITE_JPEG_QUALITY, 92])    # for again.py
 
 
 def slid(folder: Path, photo: np.ndarray) -> np.ndarray | None:
