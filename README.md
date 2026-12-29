@@ -40,7 +40,7 @@ Paper bulges by millimetres, and the camera alone knows its height to about one.
 
 ### What the pen skipped
 
-A gel pen leaves a piece of a line out now and then. After a page from the text or the page editor is written, its photo is held against the program (`again.py`), and gaps of a millimetre or more are drawn once more with the same moves, begun on ink that is there. The page is looked at again after that, and gone over a second time if something is still missing. If a quarter of the page has no ink, the pen is empty or closed: then nothing is drawn, and it is said. On photos of six written pages it found every gap in the lines of the tables, a hole of 8 mm among them, and overlooked the faint start of one letter; the drawing itself has not been tried on paper yet.
+A gel pen leaves a piece of a line out now and then. After a page from the text or the page editor is written, its photo is held against the program (`again.py`), and gaps of a millimetre or more are drawn once more with the same moves, begun on ink that is there. The page is looked at again after that, and gone over a second time if something is still missing. If a quarter of the page has no ink, the pen is empty or closed: then nothing is drawn, and it is said. On photos of six written pages it found every gap in the lines of the tables, a hole of 8 mm among them, and overlooked the faint start of one letter. On paper, in a small table written with pieces left out on purpose, it filled 6 mm of a line within 0.1 mm of the rest and drew a missing letter; another letter, which the pen had also felt the paper on, was only half filled and was then taken for whole. A gap is not drawn again if its ink came out beside it.
 
 ## Write a page from the terminal
 
