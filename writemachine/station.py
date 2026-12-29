@@ -675,7 +675,29 @@ def _plan(command: str, folder: Path, photo_path: Path | None, height: float | N
     if _unread(report):
         report["unchecked"] = True
     check(folder / "job.gcode")
+    under = under_straps(folder)
+    if under > 0:
+        raise ValueError(f"the writing would go {under:.1f} mm on to a strap: move the strap out towards the paper's edge")
     return report
+
+
+def under_straps(folder: Path) -> float:
+    """How many millimetres of the planned writing would end on the straps that hold the sheet. Inkwell keeps off them; this is
+    the last look before a pen comes down on plastic."""
+    try:
+        page = json.loads((folder / "page.json").read_text())
+        words = json.loads((folder / "strokes.json").read_text())["words"]
+    except (OSError, ValueError, KeyError):
+        return 0.0
+    bands, corners = page.get("bands_mm") or [], np.asarray(page.get("corners_mm") or [], float)
+    points = [point[:2] for word in words for stroke in word["strokes"] for point in stroke]
+    if not bands or len(corners) != 4 or not points:
+        return 0.0
+    # The straps are given where they cross the middle of the sheet, and lean as the sheet does.
+    (left, top), (low, bottom) = (corners[0] + corners[1]) / 2, (corners[2] + corners[3]) / 2
+    x, y = np.array(points, float).T
+    x, middle = x - (y - (top + bottom) / 2) * (low - left) / (bottom - top), (left + low) / 2
+    return float(max(max(x.max() - a if (a + b) / 2 > middle else b - x.min() for a, b in bands), 0.0))
 
 
 def _unread(report: dict) -> bool:

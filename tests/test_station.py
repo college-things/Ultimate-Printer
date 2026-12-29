@@ -560,3 +560,32 @@ def test_a_spoilt_photo_of_the_plate_is_not_passed_over(plate):
     cv2.imwrite(str(station.VIEW), np.full((8, 8, 3), 200, np.uint8))
     with pytest.raises(ValueError, match="calibrate"):
         station.follow_phone(np.full((40, 30, 3), 200, np.uint8))
+
+
+def test_writing_on_a_strap_is_refused(tmp_path):
+    """The word "газу" was planned 3 mm on to the right strap, on a sheet that lay a little turned."""
+    page = {"bands_mm": [[55.76, 64.02], [204.16, 212.21]], "corners_mm": [[53.22, 27.57], [218, 32.42], [210.33, 207.19], [47.71, 202.98]]}
+    (tmp_path / "page.json").write_text(json.dumps(page))
+
+    def write(*ends):
+        (tmp_path / "strokes.json").write_text(json.dumps({"words": [{"text": "x", "strokes": [[[90, y, 5], [x, y, 5]]]} for x, y in ends]}))
+        return station.under_straps(tmp_path)
+
+    assert write((209.2, 63)) == pytest.approx(3, abs=0.1)
+    assert write((202.5, 63), (195, 180)) == 0
+    assert write((60, 100)) > 3                                         # and on the left one
+    (tmp_path / "page.json").write_text(json.dumps({**page, "bands_mm": []}))
+    assert write((209.2, 63)) == 0
+
+
+def test_a_plan_that_ends_on_a_strap_is_not_written(tmp_path, monkeypatch):
+    def inkplot(*ask, patience=0):
+        (tmp_path / "page.json").write_text(json.dumps({"height_mm": 5, "bands_mm": [[200, 208]], "corners_mm": [[50, 20], [210, 20], [210, 200], [50, 200]]}))
+        (tmp_path / "strokes.json").write_text(json.dumps({"words": [{"text": "x", "strokes": [[[90, 50, 5], [203, 50, 5]]]}]}))
+        (tmp_path / "job.gcode").write_text(PAGE)
+        (tmp_path / "report.json").write_text(json.dumps({"words": 40, "words_read": 30}))
+
+    monkeypatch.setattr(station, "_inkplot", inkplot)
+    monkeypatch.setattr(station, "PEN", tmp_path / "pen.json")
+    with pytest.raises(ValueError, match="3.0 mm on to a strap"):
+        station.prepare(tmp_path / "t.txt", tmp_path, photo_path=tmp_path / "bed.jpg")
