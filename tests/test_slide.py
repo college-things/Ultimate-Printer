@@ -190,8 +190,28 @@ def test_a_slid_sheet_does_not_move_the_pens_place(tmp_path, monkeypatch, board)
     paper = np.full((4000, 3000, 3), 205, np.uint8)
     drawn = paper.copy()
     for spot in feel.pieces(feel._strokes(tmp_path), CAMERA):
-        there = apply_homography(np.linalg.inv(CAMERA.to_bed), feel.sight(spot.at(3.0, CAMERA) + [0.9, 0.0], 3.0, CAMERA))
+        there = apply_homography(np.linalg.inv(CAMERA.to_bed), feel.sight(spot.at(CAMERA) + [0.9, 0.0], spot.guess, CAMERA))
         cv2.polylines(drawn, [np.round(there * 16).astype(np.int32)[:, None]], False, (120, 70, 60), 4, cv2.LINE_AA, 4)
     cv2.imwrite(str(tmp_path / "feel-0.jpg"), paper)
     assert feel.settle(tmp_path, drawn, (0.9, 0.0)) == pytest.approx((0, 0), abs=0.16)
     assert station.Pen.load().dx == -11
+
+
+def test_a_slide_that_the_full_page_does_not_tell_is_the_last_one_seen(tmp_path, monkeypatch):
+    """A page left 0.36 mm of the sheet's own slide in the pen's place, because its last photo told nothing."""
+    monkeypatch.setattr(station, "CAMERA", tmp_path / "camera.json")
+    CAMERA.save(tmp_path / "camera.json")
+    monkeypatch.setattr(station, "PEN", tmp_path / "pen.json")
+    (tmp_path / "job.gcode").write_text("G90\n")
+
+    class Blind:
+        seen = False
+        wrote = look = lambda self, *ask: np.zeros(2)
+
+    monkeypatch.setattr(slide.Watch, "of", classmethod(lambda cls, *ask: Blind()))
+    photo = np.zeros((8, 8, 3), np.uint8)
+    assert station.slid(tmp_path, photo) is None
+    (tmp_path / "slides.json").write_text(json.dumps([{"line": 0, "mm": [0, 0], "seen": True}, {"line": 90, "mm": [0.36, 0.03], "seen": True}]))
+    assert station.slid(tmp_path, photo) == pytest.approx([0.36, 0.03])
+    (tmp_path / "slides.json").write_text(json.dumps([{"line": 90, "mm": [0.36, 0.03], "seen": False}]))
+    assert station.slid(tmp_path, photo) is None

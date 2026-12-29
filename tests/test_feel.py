@@ -46,10 +46,17 @@ def page(board, tmp_path, monkeypatch):  # noqa: F811
         cv2.imwrite(str(path), page_photo)
         return page_photo
 
-    def ink(before, after, spot, height, camera):
-        place = spot.seen.mean(axis=0)[None]
-        return (30.0, 1.0) if height - feel.STEP / 2 <= true_heights(place)[0] else (2.0, 1.0)
+    tried, a_round = {}, feel._round
 
+    def rounds(spots, *rest):
+        tried.update((id(spot), height) for spot, height in spots)
+        return a_round(spots, *rest)
+
+    def ink(before, after, spot, camera):
+        place = spot.seen.mean(axis=0)[None]
+        return (30.0, 1.0) if tried[id(spot)] <= true_heights(place)[0] else (2.0, 1.0)
+
+    monkeypatch.setattr(feel, "_round", rounds)
     monkeypatch.setattr(station, "photograph", photograph)
     monkeypatch.setattr(feel, "ink", ink)
     station.send("G28 X", "G28 Y", "G28 Z")
@@ -89,13 +96,28 @@ def test_light_ends_of_strokes_get_the_whole_extra_on_high_paper(board, tmp_path
     assert [pen.touch(5) - z for z in after] == pytest.approx([press + feel._deeper(5, pen) for press in asked], abs=0.01)
 
 
+def places(lines, pen):
+    """Where the tip is taken along the page by moves that write."""
+    return pen.tip(np.array([[float(part[1:]) for part in line.split()[1:3]] for line in lines if line.startswith("G1 X")]))
+
+
+def test_the_felt_height_moves_nothing_aside(page, board):  # noqa: F811
+    """Lower paper used to take every letter along the camera's line of sight: 2 mm off its line in the corner of a real page."""
+    pen = station.Pen.load()
+    planned = places([line.replace("G0", "G1") for line in station.check(page / "job.gcode")], pen)
+    feel.feel(page)
+    felt = places(station.check(page / "job.gcode"), pen)
+    assert len(felt) >= len(planned) and np.hypot(*(felt[:, None] - planned[None]).transpose(2, 0, 1)).min(axis=1).max() < 0.002
+
+
 def test_marks_lie_inside_the_letters(page, board):  # noqa: F811
-    """At the height where the pen meets the paper it is where the letter will be."""
-    strokes = feel._strokes(page)
+    """At whatever height the pen meets the paper, it is where the letter will be."""
+    pen, strokes = station.Pen.load(), feel._strokes(page)
+    letters = np.vstack(strokes)[:, :2]
     for spot in feel.choose(feel.pieces(strokes, CAMERA)):
-        real = true_heights(spot.seen)
-        mark = spot.at(float(real.mean()) + 0.4, CAMERA)                  # half a step off, as it may come out
-        assert np.hypot(*(mark - feel.under(spot.seen, real, CAMERA)).T).max() < 0.3
+        for height in (6.0, 2.0, 0.4):
+            mark = places(feel._round([(spot, height)], None, pen, CAMERA), pen)
+            assert np.hypot(*(mark[:, None] - letters[None]).transpose(2, 0, 1)).min(axis=1).max() < 0.6      # a point every mm
 
 
 def test_a_pen_that_leaves_nothing_stops_the_page(page, monkeypatch):
@@ -127,8 +149,8 @@ def test_ink_is_told_from_paper(board):  # noqa: F811
     there = apply_homography(np.linalg.inv(CAMERA.to_bed), spot.seen)
     drawn = paper.copy()
     cv2.polylines(drawn, [np.round(there * 16).astype(np.int32)[:, None]], False, (120, 70, 60), 4, cv2.LINE_AA, 4)
-    assert feel.ink(paper, drawn, spot, 3.0, CAMERA)[0] > feel.INK * 2
-    assert feel.ink(paper, paper, spot, 3.0, CAMERA)[0] < feel.INK / 2
+    assert feel.ink(paper, drawn, spot, CAMERA)[0] > feel.INK * 2
+    assert feel.ink(paper, paper, spot, CAMERA)[0] < feel.INK / 2
 
 
 def test_the_written_page_tells_how_far_the_pen_slipped(page):
@@ -137,7 +159,7 @@ def test_the_written_page_tells_how_far_the_pen_slipped(page):
     paper = np.full((4000, 3000, 3), 205, np.uint8)
     drawn = paper.copy()
     for spot in feel.pieces(feel._strokes(page), CAMERA):
-        there = feel.sight(spot.at(3.0, CAMERA) + [1.05, 0.75], 3.0, CAMERA)
+        there = feel.sight(spot.at(CAMERA) + [1.05, 0.75], spot.guess, CAMERA)
         line = apply_homography(np.linalg.inv(CAMERA.to_bed), there)
         cv2.polylines(drawn, [np.round(line * 16).astype(np.int32)[:, None]], False, (120, 70, 60), 4, cv2.LINE_AA, 4)
     cv2.imwrite(str(page / "feel-0.jpg"), paper)
@@ -164,7 +186,7 @@ def test_a_graph_is_not_touched_where_letters_are_near(page):
     near = np.c_[np.linspace(65, 175, 60), np.full(60, 110.0), np.full(60, 2.0)]
     apart = near + [0, 90, 0]
     spots = feel.hiding([*letters, near, apart], CAMERA)
-    rows = np.array([s.at(2.0, CAMERA).mean(axis=0)[1] for s in spots])
+    rows = np.array([s.at(CAMERA).mean(axis=0)[1] for s in spots])
     assert not (np.abs(rows - 110) < 0.5).any() and (np.abs(rows - 200) < 0.5).any()
     assert feel.hiding([near], CAMERA)                    # a page with nothing but a drawing is felt all the same
 

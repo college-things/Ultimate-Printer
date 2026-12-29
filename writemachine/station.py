@@ -940,7 +940,13 @@ def slid(folder: Path, photo: np.ndarray) -> np.ndarray | None:
         return None
     watch.wrote((folder / "job.gcode").read_text().splitlines(), Pen.load())
     by = watch.look(photo)
-    return by if watch.seen else None
+    if watch.seen:
+        return by
+    try:                                                  # not to be told on the full page: then as at the last look while it was written
+        last = json.loads((folder / "slides.json").read_text())[-1]
+        return np.array(last["mm"], float) if last["seen"] else None
+    except (OSError, ValueError, LookupError):
+        return None
 
 
 def test_strokes(folder: Path, paper_mm: float, x: float, y: float) -> dict:

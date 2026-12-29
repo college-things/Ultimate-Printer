@@ -5,9 +5,9 @@ or three. Test marks tell it, but they stay on the page. So the pen feels its wa
 about to write, spread over the page: a little lower each time, with a photo after each round, until every piece shows
 ink. Then the program is bent to what was found, and the writing goes over the marks.
 
-Where a letter stands is known from the photo; where that is on the bed depends on the paper's height there. So the
-pen's place moves with every step down, along the camera's line of sight: whatever height it meets the paper at, it
-meets it inside the letter.
+Only the height is taken from the touches. Where a letter stands on the bed was worked out from the photo with the printed
+lines as the measure, and a height that is wrong there makes up for a scale that is wrong the other way. Moved along the
+camera's line of sight to the height that was felt, a few millimetres lower, the writing drifted by 2 mm towards the corners.
 """
 from __future__ import annotations
 
@@ -56,9 +56,9 @@ class Spot:
     found: float | None = None
     start: int = 0              # the round in which it is tried first
 
-    def at(self, height: float, camera: Camera) -> np.ndarray:
-        """Where on the bed it is if the paper lies this high there."""
-        return under(self.seen, height, camera)
+    def at(self, camera: Camera) -> np.ndarray:
+        """Where on the bed it is, as it was planned. The height that is felt does not move it."""
+        return under(self.seen, self.guess, camera)
 
 
 def under(seen: np.ndarray, height, camera: Camera) -> np.ndarray:
@@ -169,10 +169,10 @@ def _darker(before: np.ndarray, after: np.ndarray, path: np.ndarray, height: flo
     return np.array([[dark(x, y) for x in STEPS] for y in STEPS])
 
 
-def ink(before: np.ndarray, after: np.ndarray, spot: Spot, height: float, camera: Camera) -> tuple[float, float]:
+def ink(before: np.ndarray, after: np.ndarray, spot: Spot, camera: Camera) -> tuple[float, float]:
     """How much darker than the paper around it the piece became, and how uneven that paper is. A pen that was taken in
     the hand sits a little differently in its holder afterwards, so the mark may lie up to SLIP from its place."""
-    seen = _darker(before, after, spot.at(height, camera), height, camera)
+    seen = _darker(before, after, spot.at(camera), spot.guess, camera)
     middle = float(np.median(seen))
     return float(seen.max()) - middle, 1.48 * float(np.median(np.abs(seen - middle)))
 
@@ -182,13 +182,13 @@ def settle(folder: Path, after: np.ndarray, slid=(0.0, 0.0)) -> tuple[float, flo
     by that for the next pages. This page kept the old one, so that its letters went over the marks.
     A sheet that slid took its letters along by `slid`: that says nothing about the pen."""
     pen, camera, strokes = station.Pen.load(), Camera.load(station.CAMERA), _strokes(folder)
-    before, touches = cv2.imread(str(folder / "feel-0.jpg")), json.loads((folder / "touches.json").read_text())
-    height, places = float(np.median([t[2] for t in touches])), pieces(strokes, camera)
+    before = cv2.imread(str(folder / "feel-0.jpg"))
+    places = pieces(strokes, camera)
     places = places[::max(1, len(places) // 60)]
     if before is None or len(places) < 8:
         return None
     after = station.laid_over(before, after)
-    all_ = np.mean([_darker(before, after, spot.at(height, camera), height, camera) for spot in places], axis=0)
+    all_ = np.mean([_darker(before, after, spot.at(camera), spot.guess, camera) for spot in places], axis=0)
     row, column = np.unravel_index(all_.argmax(), all_.shape)
     slip = float(STEPS[column]), float(STEPS[row])
     if all_.max() - np.median(all_) < INK / 2 or 0 in (row, column) or len(STEPS) - 1 in (row, column):
@@ -215,7 +215,7 @@ def _round(spots: list[tuple[Spot, float]], wet: Spot | None, pen: station.Pen, 
     lines = ["G90", f"G1 Z{station.PARK_Z:.2f} F600"]
     # A gel pen that hung in the air for a while leaves nothing at first; it starts on a mark that is there already.
     for spot, height in ([(wet, wet.found - STEP / 2)] if wet else []) + spots:
-        path = station._to_machine(spot.at(height + STEP / 2, camera), pen)
+        path = station._to_machine(spot.at(camera), pen)
         there = [f"G1 X{x:.2f} Y{y:.2f} F900" for x, y in path]
         lines += [f"G0 X{path[0][0]:.2f} Y{path[0][1]:.2f} F6000", f"G1 Z{pen.touch(height):.2f} F480",
                   *there, *there[-2::-1], *there[1:], *there[-2::-1], f"G1 Z{over:.2f} F600"]
@@ -264,7 +264,7 @@ def feel(folder: Path, told=None) -> list[tuple[float, float, float]]:
             raise legacy.PlotterError(state.get("error") or "the paper could not be felt")
         after = station.laid_over(before, station.photograph(folder / "feel-1.jpg"))
         for spot, height in now:
-            strength, uneven = ink(before, after, spot, height + STEP / 2, camera)
+            strength, uneven = ink(before, after, spot, camera)
             if strength > max(INK, 2.5 * uneven):
                 spot.found = height           # where it left ink, not where it may first have grazed: writing was too faint so
                 wet = wet or spot
@@ -280,7 +280,7 @@ def feel(folder: Path, told=None) -> list[tuple[float, float, float]]:
     if len(found) < min(3, len(spots)):
         raise ValueError(f"the pen left ink in only {len(found)} of {len(spots)} places: is it open, and is the notebook under it?")
     bend(folder, surface(strokes, camera), surface(strokes, camera).through(found), pen, camera)
-    touches = [(*s.at(s.found, camera).mean(axis=0).round(2).tolist(), round(s.found, 2)) for s in found]
+    touches = [(*s.at(camera).mean(axis=0).round(2).tolist(), round(s.found, 2)) for s in found]
     (folder / "touches.json").write_text(json.dumps(touches))
     # A mark in the very first round says only that the paper is not lower: nothing to learn from.
     sure = [s.found - s.guess for s in found if s.found < s.top]
@@ -298,7 +298,7 @@ def _deeper(height: float, pen: station.Pen) -> float:
 
 
 def bend(folder: Path, old: Surface, new: Surface, pen: station.Pen, camera: Camera) -> None:
-    """The same writing on another surface: every point stays where the camera sees it, and the pen keeps its distance."""
+    """The same writing on another surface: every point stays where it is on the bed, and the pen keeps its distance."""
     path, out = folder / "job.gcode", []
     x = y = z = None
     for line in station.check(path):
@@ -317,10 +317,9 @@ def bend(folder: Path, old: Surface, new: Surface, pen: station.Pen, camera: Cam
             seen = sight(bed, height, camera)
             height = float(old(seen)[0])
         now = float(new(seen)[0])
-        to = station._to_machine(under(seen, now, camera), pen)[0]
         pressed = min(1.0, max(0.0, pen.touch(height) - z) / pen.press_mm)
         z_now = z + now - height - min(1.0, pressed / LIGHT) * _deeper(now, pen)
-        out.append(f"{line[:2]} X{to[0]:.3f} Y{to[1]:.3f} Z{max(0.0, z_now):.3f}" + (f" {feed[0]}" if feed else ""))
+        out.append(f"{line[:2]} X{x:.3f} Y{y:.3f} Z{max(0.0, z_now):.3f}" + (f" {feed[0]}" if feed else ""))
     flat = folder / "job-as-planned.gcode"
     shutil.copy(path, flat)
     path.write_text("\n".join(out) + "\n")
