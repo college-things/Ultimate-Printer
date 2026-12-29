@@ -288,6 +288,7 @@ class Engine:
         self.report = None                                # the same page must not be written over
         try:
             self.pages.run()
+            self.said = self.pages.note
         finally:
             awake.terminate()
 

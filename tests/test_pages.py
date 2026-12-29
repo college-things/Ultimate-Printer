@@ -245,3 +245,30 @@ def test_the_sheets_of_a_paper_follow_one_another(table, board, monkeypatch):
             break
     assert table.stage() == "finished" and table.error == ""
     assert sheets == [(2, True), (3, True)] and table.pages.written == 2 and table.pages.state()["feeling"] is None
+
+
+def test_what_the_pen_skipped_is_gone_over_and_told(table, monkeypatch):  # noqa: F811
+    asked = []
+
+    def go_over(folder, photo, told, stopped):
+        asked.append(folder)
+        told(3)
+        return {"found": 3, "left": 1, "empty": False, "state": "done"}
+
+    monkeypatch.setattr(pages.again, "go_over", go_over)
+    (table.folder / "strokes.json").write_text('{"words": []}')
+    start(table)
+    until(table, "homed", "planned", "page")
+    assert asked == [table.folder] and "1 places" in table.state()["said"]
+
+
+def test_a_page_stays_written_if_going_over_it_fails(table, monkeypatch):  # noqa: F811
+    def go_over(*rest):
+        raise RuntimeError("no light")
+
+    monkeypatch.setattr(pages.again, "go_over", go_over)
+    (table.folder / "strokes.json").write_text('{"words": []}')
+    start(table)
+    until(table, "homed", "planned", "page")
+    state = table.state()
+    assert "no light" in state["said"] and not state["error"] and state["pages"]["written"] == 1

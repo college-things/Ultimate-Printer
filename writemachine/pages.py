@@ -14,7 +14,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import feel, legacy, station
+from . import again, feel, legacy, station
 from .phone import PhoneError
 from .registration import Camera
 
@@ -61,6 +61,7 @@ class Pages:
         self.folder, self.text, self.plan, self.report, self.everything = folder, text, plan, report, everything
         self.document, self.sheet, self.sheets = document, sheet, sheets
         self.feeling: dict | None = None
+        self.gaps, self.note = 0, ""                      # places being gone over once more, and what is to be said of them
         self.progress, self.wait = progress, wait
         self.phase = ""
         self.number, self.written = 1, 0
@@ -92,7 +93,7 @@ class Pages:
         minutes = self.report.get("minutes") or 0
         this = 0 if self.written >= self.number else minutes * (100 - (self.job.get("percent") or 0)) / 100
         return {"now": self.number, "total": self.total(), "written": self.written, "rest_characters": len(self.rest),
-                "minutes_left": round(this + minutes * (self.total() - self.number)), "feeling": self.feeling,
+                "minutes_left": round(this + minutes * (self.total() - self.number)), "feeling": self.feeling, "gaps": self.gaps,
                 "rest_text": self.rest if self.phase != "write" else ""}
 
     # --- the run
@@ -141,10 +142,31 @@ class Pages:
         cv2.imwrite(str(self.folder / "written.jpg"), photo)
         if self.job["state"] == "done":
             self.written = self.number
+            photo = self._again(photo)
             shutil.copy(self.folder / "written.jpg", self.folder / f"written-{self.number}.jpg")
             if self.plan.get("felt") and (self.folder / "touches.json").exists():
                 by = station.slid(self.folder, photo)
                 feel.settle(self.folder, photo, (0.0, 0.0) if by is None else by)
+
+    def _again(self, photo):
+        """Goes over what the pen skipped. The page is written by now, so nothing that goes wrong here takes that back."""
+        if not (self.folder / "strokes.json").exists() or self.stopped.is_set():
+            return photo
+        try:
+            what = again.go_over(self.folder, photo, lambda gaps: setattr(self, "gaps", gaps), self.stopped.is_set)
+        except (ValueError, RuntimeError, OSError, KeyError) as error:
+            self.note = f"what the pen skipped was not gone over: {error}"
+            return photo
+        finally:
+            self.gaps = 0
+        if what["state"] == "stopped":
+            self.stopped.set()
+        elif what["empty"]:
+            self.note = "a large part of the page has no ink: is the pen open and full?"
+        elif what["left"]:
+            self.note = f"{what['left']} places on the page still have no ink"
+        now = cv2.imread(str(self.folder / "written.jpg"))
+        return photo if now is None else now
 
     def _told(self, job: dict) -> None:
         self.job = dict(job)

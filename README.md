@@ -38,6 +38,10 @@ Zoshyt, the page editor of Inkwell, does everything in one window. Connect the p
 
 Paper bulges by millimetres, and the camera alone knows its height to about one. So the pen has to feel for it, and every touch leaves ink. With `"felt": true` in the plan the touches are made on pieces of the very lines that are about to be written. The pen draws up to 7 of them, each a little lower than the time before, until the camera sees ink. Then the whole page is bent to the heights that were found, and the writing covers the marks. Only the height is taken from the touches: moved along the camera's line of sight to the felt height as well, as it was until 2026-12-29, the writing drifted by 2 to 3 mm towards the corner of a page. The same page written again without that stands within 0.7 mm of its plan, where words had been off by up to 2.9 mm. Once it is written, the photo tells how far from its place the whole page stands, and the next page is put right by that: a pen that was taken in the hand never sits quite as before. The photo is off by much the same from page to page, so what one page taught lets the next search begin nearer to the paper: 2 minutes instead of 4. Stopping works as during writing.
 
+### What the pen skipped
+
+A gel pen leaves a piece of a line out now and then. After a page from the text or the page editor is written, its photo is held against the program (`again.py`), and gaps of a millimetre or more are drawn once more with the same moves, begun on ink that is there. The page is looked at again after that, and gone over a second time if something is still missing. If a quarter of the page has no ink, the pen is empty or closed: then nothing is drawn, and it is said. On photos of six written pages it found every gap in the lines of the tables, a hole of 8 mm among them, and overlooked the faint start of one letter; the drawing itself has not been tried on paper yet.
+
 ## Write a page from the terminal
 
 Once, and again whenever the pencil has moved. A phone that slipped by a millimetre or two is noticed on the next photo, and the map of the bed is put right by the scratches of the plate around the notebook; if it was taken off, calibrate again:
@@ -109,7 +113,8 @@ python3 -m venv .venv
 ## Layout
 
 ```
-writemachine/   station.py: the desk workflow above; bed.py: plate and sheet from a photo; eyes.py: both cameras; daemon.py: holds the port
+writemachine/   station.py: the desk workflow above; bed.py: plate and sheet from a photo; eyes.py: both cameras; daemon.py: holds the port;
+                again.py: goes over what the pen skipped
                 the rest is the pipeline described in PLAN.md
 apps/           camera apps for the phone and the iPad
 firmware/       SimplePlotter for the MKS Gen v1.4 (its own LICENSE)
